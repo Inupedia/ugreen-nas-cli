@@ -21,7 +21,7 @@ Landed:
 
 Still open:
 
-- npm 0.2.0 is staged and not anonymously installable until it is approved with 2FA, or until Trusted Publishers exist and 0.2.1 is tagged
+- npm 0.2.0 is anonymously installable and has no staged version waiting. 0.2.1 is not tagged; its release job expects Trusted Publishers on both packages
 - UGREENlink is resolved once per client, not again after the relay changes
 - The 88-command matrix is still a mapping. Differential coverage is four read-only cases
 - A gigabyte transfer with a live SHA256 check is opt-in (`UGREEN_LARGE_BYTES`) and has not been run as a default test

@@ -11,7 +11,7 @@
 
 ## 状态
 
-`0.2.1` — 已原生实现 OpenCLI，默认真书校验 TLS，危险操作需要确认，协议目录会生成消息类型，并支持流式文件传输。可在**不安装官方 unc** 的情况下连接真实 NAS。npm 包目前还不能被匿名安装：0.2.0 处于 staged，0.2.1 需要先配好 Trusted Publishing 才会发布。
+`0.2.1` — 已原生实现 OpenCLI，默认真书校验 TLS，危险操作需要确认，协议目录会生成消息类型，并支持流式文件传输。可在**不安装官方 unc** 的情况下连接真实 NAS。npm 上可以匿名安装 `@inupedia/ugreen-nas-sdk@0.2.0` 和 `@inupedia/ugreen-nas-cli@0.2.0`。当前源码还没有发包，下一次 tag 走 Trusted Publishing。
 
 ugreen-nas-mcp 目录 **88/88** 已映射到 SDK+CLI。这是命令映射，不是完整兼容性证明。详见[功能覆盖矩阵](./docs/reports/coverage-matrix.md)、[路线图](./docs/roadmap.md)与[遗留问题](./docs/reports/remaining-issues.md)。
 

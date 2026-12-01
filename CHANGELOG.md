@@ -14,7 +14,7 @@
 ### Release
 - The release workflow publishes with GitHub OIDC trusted publishing and does not send `NPM_TOKEN`
 - Anonymous `npm view` is required before a run is treated as published
-- 0.2.0 was accepted by the registry as a staged version and is still not anonymously installable. A bypass-2FA token cannot change that access (403). Approve it with `npm stage approve`, or configure Trusted Publishers and publish 0.2.1
+- `@inupedia/ugreen-nas-sdk@0.2.0` and `@inupedia/ugreen-nas-cli@0.2.0` are anonymously installable. `npm stage list` shows nothing waiting. 0.2.1 is not published; the next tag uses Trusted Publishing instead of the bypass-2FA token
 
 ## 0.2.0 — 2026-12-01
 
