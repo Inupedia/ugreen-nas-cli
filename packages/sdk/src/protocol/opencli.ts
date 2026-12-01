@@ -149,6 +149,7 @@ export class OpenCLIClient {
   private readonly liveSignals = new Set<AbortController>()
   private readonly sockets = new Set<WebSocket>()
   private resolvePromise: Promise<string> | null = null
+  private relayGeneration = 0
   private resolved = false
 
   constructor(options: OpenCLIClientOptions) {
@@ -183,6 +184,7 @@ export class OpenCLIClient {
   async ensureEndpoint(): Promise<string> {
     if (!this.rawEndpoint || this.resolved) return this.endpoint
     if (!this.resolvePromise) {
+      const generation = this.relayGeneration
       this.resolvePromise = resolveEndpoint(this.rawEndpoint, {
         timeoutMs: Math.min(this.timeoutMs, 8000),
         fetchImpl: this.fetchImpl,
@@ -190,12 +192,14 @@ export class OpenCLIClient {
         userAgent: this.userAgent,
       })
         .then((resolved) => {
-          this.endpoint = resolved
-          this.resolved = true
+          if (generation === this.relayGeneration) {
+            this.endpoint = resolved
+            this.resolved = true
+          }
           return resolved
         })
         .catch((error) => {
-          this.resolvePromise = null
+          if (generation === this.relayGeneration) this.resolvePromise = null
           throw error
         })
     }
@@ -205,6 +209,7 @@ export class OpenCLIClient {
   /** Drop a cached UGREENlink relay so the next call looks it up again. Direct URLs are unchanged. */
   refreshRelay(): void {
     if (!this.relay) return
+    this.relayGeneration++
     this.resolved = false
     this.resolvePromise = null
   }
@@ -293,13 +298,19 @@ export class OpenCLIClient {
     else signal?.addEventListener('abort', onAbort)
     this.liveSignals.add(linked)
     let acquired = false
+    let generation: number | undefined
     try {
       await this.acquire(linked.signal)
       acquired = true
       if (linked.signal.aborted) {
         throw new OpenCLIError(this.closed ? 'Client is closed' : 'The request was aborted', { code: this.closed ? 'closed' : 'aborted' })
       }
+      generation = this.relayGeneration
       return await run(linked.signal)
+    } catch (error) {
+      const code = error instanceof OpenCLIError ? error.code : ''
+      if (generation === this.relayGeneration && relayRefreshPlan(this.relay, false, code) !== 'none') this.refreshRelay()
+      throw error
     } finally {
       signal?.removeEventListener('abort', onAbort)
       this.liveSignals.delete(linked)
@@ -322,7 +333,6 @@ export class OpenCLIClient {
     if (options.signal?.aborted) throw new OpenCLIError('The request was aborted', { code: 'aborted' })
     const budget = options.idempotent === true ? Math.min(3, Math.max(1, Number(options.retry) || 1)) : 1
     const relayExtra = this.relay && options.idempotent === true ? 1 : 0
-    let relayUsed = false
     let last: unknown
     for (let attempt = 0; attempt < budget + relayExtra; attempt++) {
       try {
@@ -330,12 +340,8 @@ export class OpenCLIClient {
       } catch (error) {
         last = error
         const code = error instanceof OpenCLIError ? error.code : ''
-        const plan = relayRefreshPlan(this.relay, options.idempotent, code)
-        if (plan !== 'none') this.refreshRelay()
-        const usedRelay = plan === 'retry' && !relayUsed && relayExtra === 1
-        if (usedRelay) relayUsed = true
         const retryable = options.idempotent === true && (code === 'timeout' || code === 'network')
-        if (!retryable || (attempt + 1 >= budget && !usedRelay)) throw error
+        if (!retryable) throw error
       }
     }
     throw last
@@ -428,13 +434,18 @@ export class OpenCLIClient {
     let acquired = false
     let socket: WebSocket | undefined
     let received = 0
+    let generation: number | undefined
     try {
       await this.acquire(linked.signal)
       acquired = true
       if (linked.signal.aborted) {
         throw new OpenCLIError(this.closed ? 'Client is closed' : 'The stream was aborted', { code: this.closed ? 'closed' : 'aborted' })
       }
+      generation = this.relayGeneration
       const endpoint = await this.ensureEndpoint()
+      if (linked.signal.aborted) {
+        throw new OpenCLIError(this.closed ? 'Client is closed' : 'The stream was aborted', { code: this.closed ? 'closed' : 'aborted' })
+      }
       const url = new URL(endpoint)
       this.assertProtectedTransport(url)
       const { inputType, outputType } = methodSchema(options.catalog, options.service, options.method)
@@ -563,7 +574,7 @@ export class OpenCLIClient {
       }
     } catch (error) {
       const code = error instanceof OpenCLIError ? error.code : ''
-      if (relayRefreshPlan(this.relay, false, code) !== 'none') this.refreshRelay()
+      if (generation === this.relayGeneration && relayRefreshPlan(this.relay, false, code) !== 'none') this.refreshRelay()
       throw error
     } finally {
       options.signal?.removeEventListener('abort', onCallerAbort)

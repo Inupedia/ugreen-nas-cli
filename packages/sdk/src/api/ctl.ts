@@ -39,7 +39,7 @@ export class CtlApi extends ApiBase {
   }
 
   upsConfig() {
-    return this.client.call(SOCKET.CTL, 'ctlserv.Hardware', 'GetUpsConfig', {})
+    return this.client.call(SOCKET.CTL, 'ctlserv.Internal', 'GetUpsConfig', {})
   }
 
   zramConfig() {

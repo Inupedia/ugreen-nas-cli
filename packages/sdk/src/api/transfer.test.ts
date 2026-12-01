@@ -1,9 +1,17 @@
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import * as fs from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FileApi } from './file.js'
 import type { UgreenNasClient } from '../client.js'
+
+vi.mock('node:fs/promises', { spy: true })
+afterEach(() => vi.resetAllMocks())
+
+function fsError(code: string) {
+  return Object.assign(new Error(code), { code })
+}
 
 function fakeClient(handler: (options?: { signal?: AbortSignal }) => Promise<Record<string, unknown>> | Record<string, unknown>) {
   return {
@@ -48,7 +56,7 @@ describe('downloadTo', () => {
     expect(readdirSync(dir).filter((name) => name.endsWith('.partial'))).toHaveLength(1)
   })
 
-  it('passes AbortSignal into the file read', async () => {
+  it('passes AbortSignal into the file read and discards a cancelled transfer', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ugreen-down-'))
     const dest = join(dir, 'out.bin')
     const controller = new AbortController()
@@ -60,8 +68,86 @@ describe('downloadTo', () => {
         return { data: Buffer.from('x').toString('base64'), eof: true }
       }),
     )
-    await file.downloadTo('/remote/out.bin', dest, { signal: controller.signal })
+    await expect(file.downloadTo('/remote/out.bin', dest, { signal: controller.signal })).rejects.toMatchObject({ code: 'aborted' })
     expect(seen).toBe(controller.signal)
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('preserves the target on cancellation during the final progress callback', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ugreen-down-'))
+    const dest = join(dir, 'out.bin')
+    const controller = new AbortController()
+    writeFileSync(dest, 'original')
+    const file = new FileApi(fakeClient(() => ({ data: Buffer.from('new').toString('base64'), eof: true })))
+    await expect(file.downloadTo('/remote/out.bin', dest, {
+      overwrite: true,
+      signal: controller.signal,
+      onProgress: () => controller.abort(),
+    })).rejects.toMatchObject({ code: 'aborted' })
+    expect(readFileSync(dest, 'utf8')).toBe('original')
+    expect(readdirSync(dir)).toEqual(['out.bin'])
+  })
+
+  it('commits exactly one concurrent download targeting a previously absent file', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ugreen-down-'))
+    const dest = join(dir, 'out.bin')
+    let started = 0
+    let release!: () => void
+    const bothStarted = new Promise<void>((resolve) => { release = resolve })
+    const attempt = (content: string) => new FileApi(fakeClient(async () => {
+      if (++started === 2) release()
+      await bothStarted
+      return { data: Buffer.from(content).toString('base64'), eof: true }
+    })).downloadTo('/remote/out.bin', dest)
+    const contents = ['first', 'second']
+    const results = await Promise.allSettled(contents.map(attempt))
+    expect(results.filter(({ status }) => status === 'fulfilled')).toHaveLength(1)
+    expect(results.find(({ status }) => status === 'rejected')).toMatchObject({ reason: { code: 'local_exists' } })
+    expect(readFileSync(dest, 'utf8')).toBe(contents[results.findIndex(({ status }) => status === 'fulfilled')])
+    expect(readdirSync(dir)).toEqual(['out.bin'])
+  })
+
+  it('fails without publishing when exclusive hard-link commit is unsupported', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ugreen-down-'))
+    const dest = join(dir, 'out.bin')
+    vi.mocked(fs.link).mockRejectedValueOnce(fsError('ENOTSUP'))
+    const file = new FileApi(fakeClient(() => ({ data: Buffer.from('new').toString('base64'), eof: true })))
+    await expect(file.downloadTo('/remote/out.bin', dest)).rejects.toMatchObject({
+      code: 'local_commit_failed',
+      cause: { code: 'ENOTSUP' },
+    })
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it.each(['restored', 'concurrent writer'] as const)('handles a failed overwrite fallback: %s', async (outcome) => {
+    const dir = mkdtempSync(join(tmpdir(), 'ugreen-down-'))
+    const dest = join(dir, 'out.bin')
+    const { rename } = await vi.importActual<typeof fs>('node:fs/promises')
+    writeFileSync(dest, 'original')
+    vi.mocked(fs.rename)
+      .mockRejectedValueOnce(fsError('EPERM'))
+      .mockImplementationOnce(rename)
+      .mockImplementationOnce(async () => {
+        if (outcome === 'concurrent writer') writeFileSync(dest, 'other-writer')
+        throw fsError('EIO')
+      })
+    const file = new FileApi(fakeClient(() => ({ data: Buffer.from('new').toString('base64'), eof: true })))
+    const download = file.downloadTo('/remote/out.bin', dest, { overwrite: true })
+    if (outcome === 'restored') {
+      await expect(download).rejects.toMatchObject({ code: 'EIO' })
+      expect(readFileSync(dest, 'utf8')).toBe('original')
+      expect(readdirSync(dir)).toEqual(['out.bin'])
+    } else {
+      await expect(download).rejects.toMatchObject({
+        code: 'local_restore_failed',
+        backupPath: expect.stringContaining('.bak'),
+        cause: { errors: [{ code: 'EIO' }, { code: 'EEXIST' }] },
+      })
+      const files = readdirSync(dir)
+      expect(files).toHaveLength(2)
+      expect(readFileSync(join(dir, files.find((name) => name.endsWith('.bak'))!), 'utf8')).toBe('original')
+      expect(readFileSync(dest, 'utf8')).toBe('other-writer')
+    }
   })
 
   it('uses a distinct temp file for each download and keeps a file created during the transfer', async () => {

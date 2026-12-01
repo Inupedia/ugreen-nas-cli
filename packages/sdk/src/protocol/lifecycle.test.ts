@@ -1,6 +1,7 @@
 import http from 'node:http'
-import { describe, expect, it } from 'vitest'
-import { OpenCLIClient, encodeMessage, type ProtoCatalog } from '../index.js'
+import { describe, expect, it, vi } from 'vitest'
+import { OpenCLIClient, RPC_METHODS, UgreenNasClient, encodeMessage, type ProtoCatalog } from '../index.js'
+import { isReplayableRead } from '../rpc-semantics.js'
 import { relayRefreshPlan } from './opencli.js'
 
 const catalog: ProtoCatalog = {
@@ -260,6 +261,57 @@ describe('connection lifecycle', () => {
       client.refreshRelay()
       await client.ensureEndpoint()
       expect(calls).toBe(2)
+    } finally {
+      client.close()
+    }
+  })
+
+  it('uses the reviewed unary-read policy for domain RPCs', async () => {
+    const client = new UgreenNasClient({ endpoint: 'https://nas.example', token: 'test' })
+    const call = vi.spyOn(client.transport, 'call').mockResolvedValue({ value: {}, raw: Buffer.alloc(0), headers: {} })
+    try {
+      await client.ctl.osIdentity()
+      await client.storage.volumes()
+      await client.file.remove('/test', { confirm: true })
+      await client.rpc.call('storage.Storage', 'VolumeList', {}, { idempotent: false })
+      expect(call.mock.calls.map(([options]) => [options.method, options.idempotent])).toEqual([
+        ['GetOsIdentity', true], ['VolumeList', true], ['DelPath', false], ['VolumeList', false],
+      ])
+      for (const method of Object.values(RPC_METHODS)) {
+        if (method.serverStreaming || method.clientStreaming) {
+          expect(isReplayableRead(method.service, method.method)).toBe(false)
+        }
+      }
+    } finally {
+      client.close()
+    }
+  })
+
+  it('keeps the newest cached relay when an earlier lookup finishes last', async () => {
+    let finishOld!: (response: Response) => void
+    const oldResponse = new Promise<Response>((resolve) => { finishOld = resolve })
+    const relayResponse = (relayDomain: string) => Response.json({ code: 200, data: { alias: 'abc123', relayDomain } })
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockReturnValueOnce(oldResponse)
+      .mockResolvedValueOnce(relayResponse('cn80.ug.link'))
+    const client = new OpenCLIClient({
+      endpoint: 'abc123',
+      token: 'test',
+      fetchImpl,
+      lookupImpl: (async (hostname: string) => {
+        if (hostname === 'abc123') throw Object.assign(new Error('not found'), { code: 'ENOTFOUND' })
+        return { address: '8.8.8.8', family: 4 }
+      }) as never,
+    })
+    try {
+      const oldLookup = client.ensureEndpoint()
+      await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1))
+      client.refreshRelay()
+      expect(await client.ensureEndpoint()).toContain('cn80.ug.link')
+      finishOld(relayResponse('cn79.ug.link'))
+      await oldLookup
+      expect(await client.ensureEndpoint()).toContain('cn80.ug.link')
+      expect(fetchImpl).toHaveBeenCalledTimes(2)
     } finally {
       client.close()
     }

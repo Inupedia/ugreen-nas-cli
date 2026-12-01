@@ -14,6 +14,7 @@ import { OpenCLIError } from './errors.js'
 import type { RpcInput, RpcMethodName, RpcOutput, RpcResult, RpcServiceName } from './generated/catalog-types.js'
 import { RPC_METHODS, type RpcMethod } from './generated/methods.js'
 import { socketForService } from './rpc.js'
+import { isReplayableRead } from './rpc-semantics.js'
 import { classifyProbe, type CapabilityState } from './capabilities.js'
 
 export type UgreenNasClientOptions = OpenCLIClientOptions & {
@@ -139,7 +140,7 @@ export class UgreenNasClient {
       request,
       catalog: this.catalog,
       signal: options.signal,
-      idempotent: options.idempotent,
+      idempotent: options.idempotent ?? isReplayableRead(service, method),
       retry: options.retry,
     })
     return unwrapOpenCLIResult(result) as TypedRpcOutput<S, M>

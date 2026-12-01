@@ -1,107 +1,66 @@
 #!/usr/bin/env node
-/**
- * Publish SDK, then CLI. A 409 is "already published" only when an anonymous
- * `npm view` can see that version. Does nothing when DRY_RUN=1.
- *
- * GitHub Actions publishes with Trusted Publishing (OIDC). NPM_TOKEN is a legacy
- * fallback: a bypass-2FA granular token can stage a version and then cannot
- * change package access.
- */
+/** Pack with pnpm to resolve workspace dependencies, then publish with npm's OIDC client. */
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { shouldPublish, tagVersion } from './release-policy.mjs'
 
-const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const root = fileURLToPath(new URL('../', import.meta.url))
 const dryRun = process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true'
-const token = process.env.NPM_TOKEN || process.env.NODE_AUTH_TOKEN || ''
-
-function readVersion(rel) {
-  return JSON.parse(readFileSync(join(root, rel), 'utf8'))
-}
-
-function npmView(name, version) {
-  const result = spawnSync('npm', ['view', `${name}@${version}`, 'version', '--json'], {
-    encoding: 'utf8',
-    env: { ...process.env, npm_config_registry: 'https://registry.npmjs.org' },
-  })
-  return result.status === 0 && result.stdout.includes(version)
-}
-
-function ensurePublic(name, version) {
-  const view = spawnSync('npm', ['view', `${name}@${version}`, 'version'], {
-    encoding: 'utf8',
-    env: { ...process.env, NODE_AUTH_TOKEN: '', NPM_TOKEN: '', npm_config_registry: 'https://registry.npmjs.org' },
-  })
-  if (view.status === 0 && view.stdout.includes(version)) return
-  console.error(view.stdout)
-  console.error(view.stderr)
-  console.error(`${name}@${version} is not anonymously installable from registry.npmjs.org.`)
-  console.error('If npm stage list shows this version, approve it with 2FA: npm stage approve <id>.')
-  console.error('Trusted Publishing for the next release: npmjs package settings, GitHub Actions,')
-  console.error('organization Inupedia, repository ugreen-nas-cli, workflow release.yml, environment npm-publish, allow npm publish.')
-  process.exit(1)
-}
-
-function publish(rel) {
-  const pkg = readVersion(rel)
-  const args = ['publish', '--access', 'public', '--no-git-checks']
-  if (process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) args.push('--provenance')
-  if (dryRun) args.push('--dry-run')
-  const env = { ...process.env, npm_config_registry: 'https://registry.npmjs.org' }
-  if (token) {
-    env.NODE_AUTH_TOKEN = token
-    env.NPM_TOKEN = token
-  }
-  const result = spawnSync('pnpm', args, {
-    cwd: join(root, rel.replace(/\/package\.json$/, '')),
-    encoding: 'utf8',
-    env,
-  })
-  const output = `${result.stdout || ''}\n${result.stderr || ''}`
-  console.log(output)
-  if (result.status === 0) {
-    if (!dryRun) ensurePublic(pkg.name, pkg.version)
-    console.log(`${dryRun ? 'dry-run' : 'published'} ${pkg.name}@${pkg.version}`)
-    return
-  }
-  const already = /EPUBLISHCONFLICT|previously published|cannot publish over/i.test(output)
-  if (!dryRun && already && npmView(pkg.name, pkg.version)) {
-    console.log(`${pkg.name}@${pkg.version} is already on npm; continuing`)
-    return
-  }
-  console.error(output)
-  process.exit(result.status || 1)
-}
-
-const oidc = Boolean(process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN)
-if (!dryRun && !token && !oidc) {
-  console.error('Refusing to publish. Configure npm Trusted Publishing (OIDC) or set NPM_TOKEN.')
-  process.exit(1)
-}
-if (!dryRun && token && oidc) {
-  console.error('OIDC is available. Unset NPM_TOKEN so publish does not use a bypass-2FA token.')
-  process.exit(1)
-}
-if (!dryRun && oidc) {
-  console.log('Publishing with GitHub OIDC trusted publishing')
-}
-
-const eventName = process.env.GITHUB_EVENT_NAME || (dryRun ? 'workflow_dispatch' : 'push')
 const ref = process.env.GITHUB_REF || ''
-if (process.env.GITHUB_ACTIONS === 'true' && !shouldPublish({ eventName, ref, dryRun })) {
-  console.error('Refusing to publish. A real publish requires a version tag, passing tests, and dry_run=false.')
-  process.exit(1)
-}
-if (!dryRun && process.env.GITHUB_ACTIONS === 'true') {
-  const tagged = tagVersion(ref)
-  const sdk = readVersion('packages/sdk/package.json')
-  if (tagged !== sdk.version) {
-    console.error(`Refusing to publish ${sdk.version} from tag ${ref}`)
-    process.exit(1)
+const sdk = JSON.parse(readFileSync(join(root, 'packages/sdk/package.json'), 'utf8'))
+const cli = JSON.parse(readFileSync(join(root, 'packages/cli/package.json'), 'utf8'))
+
+if (!dryRun) {
+  if (process.env.GITHUB_ACTIONS !== 'true' || !process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN ||
+      process.env.NPM_TOKEN || process.env.NODE_AUTH_TOKEN) {
+    throw new Error('Publishing requires GitHub Actions OIDC with no npm token configured.')
+  }
+  if (!shouldPublish({ eventName: process.env.GITHUB_EVENT_NAME, ref, dryRun }) || tagVersion(ref) !== sdk.version || sdk.version !== cli.version) {
+    throw new Error('Publishing requires a version tag matching both package manifests.')
   }
 }
 
-publish('packages/sdk/package.json')
-publish('packages/cli/package.json')
+const scratch = mkdtempSync(join(tmpdir(), 'ugreen-publish-'))
+const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+  !/^(npm_config_.*|npm_token|node_auth_token)$/i.test(key),
+))
+const npmConfig = [
+  '--registry=https://registry.npmjs.org',
+  `--userconfig=${join(scratch, 'user.npmrc')}`,
+  `--globalconfig=${join(scratch, 'global.npmrc')}`,
+  `--cache=${join(scratch, 'cache')}`,
+]
+
+function run(command, args, cwd) {
+  const result = spawnSync(command, args, { cwd, env, encoding: 'utf8' })
+  if (result.error) throw result.error
+  return result
+}
+
+try {
+  for (const { name, version } of [sdk, cli]) {
+    const spec = `${name}@${version}`
+    const filename = `${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`
+    const pack = run('pnpm', ['--filter', name, 'pack', '--pack-destination', scratch], root)
+    if (pack.status !== 0 || !readdirSync(scratch).includes(filename)) {
+      throw new Error(`Could not pack ${spec}\n${pack.stderr}`)
+    }
+    if (!dryRun) {
+      const published = run('npm', ['view', spec, 'version', '--prefer-online', ...npmConfig], scratch)
+      if (published.status === 0 && published.stdout.trim() === version) {
+        console.log(`${spec} is already public`)
+        continue
+      }
+    }
+    const args = ['publish', join(scratch, filename), '--access=public', ...npmConfig]
+    args.push(dryRun ? '--dry-run' : '--provenance')
+    const publish = run('npm', args, scratch)
+    if (publish.status !== 0) throw new Error(`Could not publish ${spec}\n${publish.stderr}`)
+    console.log(publish.stdout.trim())
+  }
+} finally {
+  rmSync(scratch, { recursive: true, force: true })
+}

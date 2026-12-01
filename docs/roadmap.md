@@ -13,14 +13,14 @@ Positioning: SDK first, CLI second, MCP ready. This is a plan. Items below say w
 
 Landed:
 
-- Unique download temp files and rename that puts the previous file back if the replacement fails
+- Exclusive no-overwrite download commits, a final cancellation check, and an explicit recovery error with the backup path
 - HTTP response errors, early close, and a 32 MiB body limit
 - UGREENlink relay refresh after network or timeout failures, with a retry only for idempotent reads
 - `rpc.call` is strict. `rpc.callRaw` is the dynamic escape hatch. Domain methods return generated message types
 
 Still open:
 
-- npm 0.2.2 is not tagged. Trusted Publishers must be saved on both packages before that tag
+- Configure npm Trusted Publishing for both packages with the `Inupedia/ugreen-nas-cli` repository, `release.yml` workflow, and `npm-publish` environment. The tagged release verifies installation from the public registry.
 - The 88-command matrix is still a mapping. Differential coverage is four read-only cases
 - MCP adapter module
 
@@ -39,7 +39,7 @@ Still open:
 - npm 0.2.0 is anonymously installable and has no staged version waiting. 0.2.1 was not tagged
 - UGREENlink was resolved once per client in this revision
 - The 88-command matrix is still a mapping. Differential coverage is four read-only cases
-- A gigabyte transfer with a live SHA256 check is opt-in (`UGREEN_LARGE_BYTES`) and has not been run as a default test
+- The live SHA-256 transfer is opt-in via `UGREEN_LARGE_BYTES`.
 - MCP adapter module
 
 ## 0.2.0 (landed)

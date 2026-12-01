@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
-import { open, rename, rm, stat } from 'node:fs/promises'
+import { link, lstat, open, rename, rm, stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -33,14 +33,21 @@ function sameSnapshot(left: FileSnapshot, right: FileSnapshot): boolean {
   return left.size === right.size && left.mtimeMs === right.mtimeMs && left.ino === right.ino
 }
 
-async function fileExists(path: string): Promise<boolean> {
+async function destinationInfo(path: string) {
   try {
-    await stat(path)
-    return true
+    return await lstat(path)
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw error
   }
+}
+
+function localExists() {
+  return new OpenCLIError('Refusing to overwrite a local file. Pass overwrite: true.', { code: 'local_exists' })
+}
+
+function checkDownloadAbort(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new OpenCLIError('The download was aborted', { code: 'aborted' })
 }
 
 async function writeAll(handle: FileHandle, chunk: Buffer): Promise<void> {
@@ -56,24 +63,45 @@ async function writeAll(handle: FileHandle, chunk: Buffer): Promise<void> {
  * Publish a complete temp file.
  * POSIX rename replaces the destination. If that is refused, move the destination aside and put it back when the new name fails.
  */
-async function commitTempFile(partial: string, dest: string, overwrite: boolean): Promise<void> {
-  const exists = await fileExists(dest)
-  if (exists && !overwrite) {
-    throw new OpenCLIError('Refusing to overwrite a local file. Pass overwrite: true.', { code: 'local_exists' })
+async function commitTempFile(partial: string, dest: string, overwrite: boolean, signal?: AbortSignal): Promise<void> {
+  checkDownloadAbort(signal)
+  if (!overwrite) {
+    try {
+      await link(partial, dest)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw localExists()
+      throw new OpenCLIError('Could not commit the download without overwriting. The destination must support hard links.', {
+        code: 'local_commit_failed',
+        cause: error,
+      })
+    }
+    await rm(partial, { force: true })
+    return
   }
   try {
     await rename(partial, dest)
     return
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
-    if (!exists || (code !== 'EEXIST' && code !== 'EPERM')) throw error
+    if ((code !== 'EEXIST' && code !== 'EPERM') || !(await destinationInfo(dest))?.isFile()) throw error
   }
   const backup = `${dest}.${randomBytes(6).toString('hex')}.bak`
+  checkDownloadAbort(signal)
   await rename(dest, backup)
   try {
+    checkDownloadAbort(signal)
     await rename(partial, dest)
   } catch (error) {
-    await rename(backup, dest).catch(() => undefined)
+    try {
+      await link(backup, dest)
+      await rm(backup)
+    } catch (restoreError) {
+      throw new OpenCLIError(`Could not restore the previous download target. Backup: ${backup}`, {
+        code: 'local_restore_failed',
+        backupPath: backup,
+        cause: new AggregateError([error, restoreError]),
+      })
+    }
     throw error
   }
   await rm(backup, { force: true })
@@ -116,7 +144,7 @@ export class FileApi extends ApiBase {
         length: options.length ?? 65536,
         is_dry_run: false,
       },
-      { signal: options.signal, idempotent: true, retry: options.retry },
+      { signal: options.signal, retry: options.retry },
     )
   }
 
@@ -147,7 +175,7 @@ export class FileApi extends ApiBase {
     const length = Math.min(Math.max(options.length ?? 1_048_576, 1), 1_048_576)
     let offset = 0
     for (;;) {
-      if (options.signal?.aborted) throw new OpenCLIError('The download was aborted', { code: 'aborted' })
+      checkDownloadAbort(options.signal)
       const chunk = await this.read(path, { offset, length, signal: options.signal, retry: 2 })
       const data = chunk.data ? Buffer.from(String(chunk.data), 'base64') : Buffer.alloc(0)
       if (data.length > 0) {
@@ -176,9 +204,8 @@ export class FileApi extends ApiBase {
       keepPartial?: boolean
     } = {},
   ): Promise<{ bytes: number; path: string }> {
-    if ((await fileExists(localPath)) && !options.overwrite) {
-      throw new OpenCLIError('Refusing to overwrite a local file. Pass overwrite: true.', { code: 'local_exists' })
-    }
+    checkDownloadAbort(options.signal)
+    if (!options.overwrite && await destinationInfo(localPath)) throw localExists()
     const partial = join(dirname(localPath), `.${basename(localPath)}.${randomBytes(8).toString('hex')}.partial`)
     const handle = await open(partial, 'wx')
     let bytes = 0
@@ -195,10 +222,10 @@ export class FileApi extends ApiBase {
       }
       await handle.sync()
       await closeHandle()
-      await commitTempFile(partial, localPath, options.overwrite === true)
+      await commitTempFile(partial, localPath, options.overwrite === true, options.signal)
     } catch (error) {
       await closeHandle().catch(() => undefined)
-      if (!options.keepPartial) await rm(partial, { force: true })
+      if (!options.keepPartial) await rm(partial, { force: true }).catch(() => undefined)
       throw error
     }
     return { bytes, path: localPath }

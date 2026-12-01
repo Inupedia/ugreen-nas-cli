@@ -1,66 +1,75 @@
-# Migrating ugreen-nas-mcp from official `unc` to `@inupedia/ugreen-nas-sdk`
+# Migrating ugreen-nas-mcp to `@inupedia/ugreen-nas-sdk`
 
-## Goal
+Keep the existing MCP tool names, arguments, response shapes, and permission checks. Select the SDK or official `unc` backend before dispatch. Start with verified read tools, compare redacted JSON, then migrate confirmed writes by operation. A backend error may occur after a write took effect. Return the error to the caller and keep backend selection fixed for that invocation.
 
-Replace `createUnc()` spawn layer in [ugreen-nas-mcp](https://github.com/Inupedia/ugreen-nas-mcp) while keeping `src/catalog.js` / MCP tool surface unchanged.
+## SDK contract for v0.2.x
 
-## Integration contract
+- Use `UgreenNasClient`, its domain methods, and generated protobuf return types. Use `client.rpc.call` for typed catalog RPCs, `client.rpc.callRaw` for runtime names, and `iterateStream` when the caller consumes individual frames. Limit tools to the existing gateway catalog.
+- Require the existing MCP authorization and confirmation for each operation. SDK methods with R2/R3 confirmation require `confirm: true`. Show a server dry-run only when the SDK result is marked `dryRun: 'server'`. A `local_plan` describes the intended change without sending it.
+- The SDK shares a concurrency limit across HTTP, uploads, and WebSockets. Transport failures can refresh a UGREENlink endpoint. The SDK retries reviewed unary reads and leaves mutation and stream replay to the caller's explicit operation policy. Keep the low-level `idempotent` override clear for writes and unknown RPCs.
+- `downloadTo` commits a complete temporary file. The default publish step requires same-directory hard-link support. A destination collision yields `local_exists`; failed exclusive publication yields `local_commit_failed`. An abort before publishing yields `aborted`. A failed overwrite recovery yields `local_restore_failed` with `backupPath` for local recovery. Redact local paths in external tool errors as appropriate.
+- `capabilities()` probes selected reads. Cache by client/session and refresh after permission changes or credential rotation. Keep write authorization under the MCP policy.
 
-Keep the existing MCP tool names, arguments, and permission checks. The SDK is the transport behind those tools. Do not register one MCP tool per catalog RPC.
+## Client lifecycle
 
-- One `UgreenNasClient` per device. Call `close()` on logout. The client refreshes a UGREENlink relay after a network failure and retries only calls marked `idempotent`
-- Use domain methods (`file`, `storage`, `ctl`, `docker`, and the others). Their return values are the generated protobuf message types
-- `client.rpc.call(service, method, request)` is for a known catalog method and checks the request type. `client.rpc.callRaw` accepts dynamic names. Neither is an MCP tool by itself
-- R2 and R3 methods still require `confirm: true`. A write is not retried after a dropped connection
-- `capabilities()` may hide read tools that the device denied. Leave write and delete tools gated by the existing MCP permission policy, not by probing them
-- File downloads do not replace a local path unless `overwrite` is set. Uploads that replace a remote file require confirmation
+Scope the cache key to the authenticated principal and device profile. For initial login, token rotation, and endpoint changes, construct a candidate and validate it with `ping()`. Keep the existing session if validation fails. After a successful replacement, close the previous client to abort its queued and active requests. Invalidate capability results independently when permissions change. Logout and shutdown also close candidates that are still being validated.
 
 ```ts
 import { UgreenNasClient } from '@inupedia/ugreen-nas-sdk'
 
-export function createSdkUnc() {
-  const clients = new Map<string, UgreenNasClient>()
+type Credentials = { endpoint: string; token: string }
 
-  function clientFor(deviceId: string, host: string, token: string) {
-    let c = clients.get(deviceId)
-    if (!c) {
-      c = new UgreenNasClient({ endpoint: host, token, tls: { mode: 'strict' } })
-      clients.set(deviceId, c)
-    }
-    return c
+export function createSdkBackend() {
+  const active = new Map<string, UgreenNasClient>()
+  const pending = new Map<string, UgreenNasClient>()
+  let closed = false
+
+  function logout(sessionKey: string) {
+    pending.get(sessionKey)?.close()
+    pending.delete(sessionKey)
+    active.get(sessionKey)?.close()
+    active.delete(sessionKey)
   }
 
   return {
-    async login(deviceId: string, creds: { host: string; token: string }) {
-      const c = clientFor(deviceId, creds.host, creds.token)
-      await c.ping()
-    },
-    async status(deviceId: string) {
-      const c = clients.get(deviceId)
-      if (!c) return { authenticated: false }
+    async login(sessionKey: string, credentials: Credentials) {
+      if (closed) throw new Error('SDK backend is closed')
+      const candidate = new UgreenNasClient({ ...credentials, tls: { mode: 'strict' } })
+      pending.get(sessionKey)?.close()
+      pending.set(sessionKey, candidate)
       try {
-        await c.ping()
-        return { authenticated: true, ...c.status() }
-      } catch {
-        return { authenticated: false }
+        await candidate.ping()
+        if (pending.get(sessionKey) !== candidate) throw new Error('Login was superseded')
+        const previous = active.get(sessionKey)
+        active.set(sessionKey, candidate)
+        previous?.close()
+      } finally {
+        if (pending.get(sessionKey) === candidate) pending.delete(sessionKey)
+        if (active.get(sessionKey) !== candidate) candidate.close()
       }
     },
-    async logout(deviceId: string) {
-      clients.get(deviceId)?.close()
-      clients.delete(deviceId)
+    clientFor(sessionKey: string) {
+      const client = active.get(sessionKey)
+      if (!client) throw new Error('NAS session is unavailable')
+      return client
+    },
+    logout,
+    close() {
+      closed = true
+      for (const key of new Set([...active.keys(), ...pending.keys()])) logout(key)
     },
   }
 }
 ```
 
-## Migration phases
+## Operation policy
 
-1. Move the read-only MCP tools onto the domain APIs and compare redacted JSON with `unc`
-2. Move confirmed write tools one group at a time. Keep `unc` available behind the existing backend switch until each group matches
-3. Keep the current tool schemas and security policy while the backend changes
+| Field | Source for integration |
+|---|---|
+| `riskLevel` | Gateway authorization for the exact operation and arguments, including modes such as recycle versus permanent delete |
+| `idempotent` | SDK's reviewed unary-read allowlist. Verify any additional operation against actual device behavior before opting in |
+| `supportsDryRun` | SDK operation behavior and returned dry-run marker |
+| `streaming` | Catalog method flags and SDK transfer entry points |
+| `requiredCapability` | Gateway tool requirements and the read-only SDK capability snapshot |
 
-## Do not
-
-- Register all 533 catalog methods as MCP tools
-- Modify the MCP repository from this project without explicit approval
-- Retry a delete, move, upload, or other mutation after a relay change
+Use the parity matrix for migration sequencing. Verify the SDK path on supported NAS firmware before opting an existing tool into the SDK backend. Keep `unc` available as an explicitly selected compatibility backend during the rollout.
