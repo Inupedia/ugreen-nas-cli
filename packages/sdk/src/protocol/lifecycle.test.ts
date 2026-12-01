@@ -1,6 +1,7 @@
 import http from 'node:http'
 import { describe, expect, it } from 'vitest'
 import { OpenCLIClient, encodeMessage, type ProtoCatalog } from '../index.js'
+import { relayRefreshPlan } from './opencli.js'
 
 const catalog: ProtoCatalog = {
   messages: {
@@ -146,6 +147,121 @@ describe('connection lifecycle', () => {
     } finally {
       client.close()
       await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    }
+  })
+
+  it('rejects a response that closes before it ends', async () => {
+    const server = http.createServer((req, res) => {
+      req.resume()
+      res.writeHead(200, { 'content-type': 'application/x-protobuf' })
+      res.write('partial')
+      res.destroy()
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as { port: number }
+    const client = new OpenCLIClient({
+      endpoint: `http://127.0.0.1:${port}`,
+      token: 'ugpoa_v1.test.secret',
+      allowInsecureHttp: true,
+      timeoutMs: 2_000,
+    })
+    try {
+      await expect(client.call({ socketId: 's', service: 'demo.Svc', method: 'Echo', request: {}, catalog })).rejects.toMatchObject({
+        code: 'network',
+      })
+    } finally {
+      client.close()
+      await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    }
+  })
+
+  it('rejects a response larger than the configured limit', async () => {
+    const server = http.createServer((req, res) => {
+      req.resume()
+      res.writeHead(200, { 'content-type': 'application/x-protobuf', 'x-grpc-code': '0' })
+      res.end(Buffer.alloc(64, 1))
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as { port: number }
+    const client = new OpenCLIClient({
+      endpoint: `http://127.0.0.1:${port}`,
+      token: 'ugpoa_v1.test.secret',
+      allowInsecureHttp: true,
+      maxResponseBytes: 16,
+    })
+    try {
+      await expect(client.call({ socketId: 's', service: 'demo.Svc', method: 'Echo', request: {}, catalog })).rejects.toMatchObject({
+        code: 'payload_too_large',
+      })
+    } finally {
+      client.close()
+      await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    }
+  })
+
+  it('refreshes a cached UGREENlink relay and retries only an idempotent read', async () => {
+    expect(relayRefreshPlan(true, false, 'network')).toBe('drop')
+    expect(relayRefreshPlan(true, true, 'timeout')).toBe('retry')
+    expect(relayRefreshPlan(false, true, 'network')).toBe('none')
+    let hits = 0
+    const server = http.createServer((req, res) => {
+      hits += 1
+      req.resume()
+      res.destroy()
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as { port: number }
+    const client = new OpenCLIClient({
+      endpoint: `http://127.0.0.1:${port}`,
+      token: 'ugpoa_v1.test.secret',
+      allowInsecureHttp: true,
+      timeoutMs: 2_000,
+    })
+    ;(client as unknown as { relay: boolean }).relay = true
+    try {
+      await expect(
+        client.call({ socketId: 's', service: 'demo.Svc', method: 'Echo', request: {}, catalog, idempotent: true }),
+      ).rejects.toMatchObject({ code: 'network' })
+      expect(hits).toBe(2)
+      expect(client.status().endpointResolved).toBe(false)
+      hits = 0
+      await expect(client.call({ socketId: 's', service: 'demo.Svc', method: 'Echo', request: {}, catalog })).rejects.toMatchObject({
+        code: 'network',
+      })
+      expect(hits).toBe(1)
+    } finally {
+      client.close()
+      await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    }
+  })
+
+  it('looks up a UGREENlink id once until the relay is refreshed', async () => {
+    let calls = 0
+    const client = new OpenCLIClient({
+      endpoint: 'abc123',
+      token: 'ugpoa_v1.test.secret',
+      fetchImpl: async () => {
+        calls += 1
+        return new Response(
+          JSON.stringify({ code: 200, data: { alias: 'abc123', relayDomain: 'cn79.ug.link' } }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      },
+      lookupImpl: (async (hostname: string) => {
+        if (hostname === 'abc123') throw Object.assign(new Error('not found'), { code: 'ENOTFOUND' })
+        return { address: '8.8.8.8', family: 4 }
+      }) as never,
+    })
+    try {
+      await client.ensureEndpoint()
+      await client.ensureEndpoint()
+      expect(calls).toBe(1)
+      expect(client.status().relay).toBe(true)
+      client.refreshRelay()
+      await client.ensureEndpoint()
+      expect(calls).toBe(2)
+    } finally {
+      client.close()
     }
   })
 })

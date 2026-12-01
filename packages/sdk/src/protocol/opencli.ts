@@ -16,6 +16,7 @@ import { createAgents, type TlsMode, type TlsOptions } from '../tls/agent.js'
 import { SDK_USER_AGENT } from '../version.js'
 import { decodeMessage, encodeMessage, methodSchema } from './protobuf.js'
 import { detectUgreenlinkId, normalizeEndpoint, resolveEndpoint } from './endpoint.js'
+import { DEFAULT_MAX_RESPONSE_BYTES, readHttpResponse } from './http-body.js'
 const STREAM_FRAME = { DATA: 0x01, HALF_CLOSE: 0x02, CANCEL: 0x03, STATUS: 0x13 } as const
 
 type Waiter = {
@@ -92,6 +93,14 @@ export type OpenCLIClientOptions = {
   allowInsecureHttp?: boolean
   /** In-flight request cap for this NAS. Default 4. */
   maxConcurrent?: number
+  /** Largest accepted HTTP response body. Default 32 MiB. */
+  maxResponseBytes?: number
+}
+
+/** A stale UGREENlink relay is refreshed after a transport failure. Only idempotent calls are retried. */
+export function relayRefreshPlan(relay: boolean, idempotent: boolean | undefined, code: string): 'retry' | 'drop' | 'none' {
+  if (!relay || (code !== 'timeout' && code !== 'network')) return 'none'
+  return idempotent === true ? 'retry' : 'drop'
 }
 
 export type CallOptions = {
@@ -132,6 +141,8 @@ export class OpenCLIClient {
   userAgent: string
   allowInsecureHttp: boolean
   maxConcurrent: number
+  maxResponseBytes: number
+  readonly relay: boolean
   closed = false
   private inflight = 0
   private readonly waiters: Waiter[] = []
@@ -148,6 +159,8 @@ export class OpenCLIClient {
     this.userAgent = options.userAgent || SDK_USER_AGENT
     this.allowInsecureHttp = options.allowInsecureHttp === true
     this.maxConcurrent = Math.max(1, Number(options.maxConcurrent) || 4)
+    this.maxResponseBytes = Number(options.maxResponseBytes) > 0 ? Number(options.maxResponseBytes) : DEFAULT_MAX_RESPONSE_BYTES
+    this.relay = detectUgreenlinkId(this.rawEndpoint) !== null
     this.fetchImpl = options.fetchImpl
     this.lookupImpl = options.lookupImpl
 
@@ -189,10 +202,19 @@ export class OpenCLIClient {
     return this.resolvePromise
   }
 
+  /** Drop a cached UGREENlink relay so the next call looks it up again. Direct URLs are unchanged. */
+  refreshRelay(): void {
+    if (!this.relay) return
+    this.resolved = false
+    this.resolvePromise = null
+  }
+
   status() {
     return {
       closed: this.closed,
       endpoint: this.endpoint,
+      relay: this.relay,
+      endpointResolved: this.resolved,
       tlsMode: this.tlsMode,
       inflight: this.inflight,
       queued: this.waiters.length,
@@ -298,16 +320,22 @@ export class OpenCLIClient {
   async call(options: CallOptions): Promise<CallResult> {
     if (this.closed) throw new OpenCLIError('Client is closed', { code: 'closed' })
     if (options.signal?.aborted) throw new OpenCLIError('The request was aborted', { code: 'aborted' })
-    const attempts = options.idempotent === true ? Math.min(3, Math.max(1, Number(options.retry) || 1)) : 1
+    const budget = options.idempotent === true ? Math.min(3, Math.max(1, Number(options.retry) || 1)) : 1
+    const relayExtra = this.relay && options.idempotent === true ? 1 : 0
+    let relayUsed = false
     let last: unknown
-    for (let attempt = 0; attempt < attempts; attempt++) {
+    for (let attempt = 0; attempt < budget + relayExtra; attempt++) {
       try {
         return await this.schedule(options.signal, (signal) => this.callOnce({ ...options, signal }))
       } catch (error) {
         last = error
         const code = error instanceof OpenCLIError ? error.code : ''
-        const retryable = code === 'timeout' || code === 'network'
-        if (attempt + 1 >= attempts || !retryable) throw error
+        const plan = relayRefreshPlan(this.relay, options.idempotent, code)
+        if (plan !== 'none') this.refreshRelay()
+        const usedRelay = plan === 'retry' && !relayUsed && relayExtra === 1
+        if (usedRelay) relayUsed = true
+        const retryable = options.idempotent === true && (code === 'timeout' || code === 'network')
+        if (!retryable || (attempt + 1 >= budget && !usedRelay)) throw error
       }
     }
     throw last
@@ -533,6 +561,10 @@ export class OpenCLIClient {
         if (item.done) return
         if (item.frame) yield item.frame
       }
+    } catch (error) {
+      const code = error instanceof OpenCLIError ? error.code : ''
+      if (relayRefreshPlan(this.relay, false, code) !== 'none') this.refreshRelay()
+      throw error
     } finally {
       options.signal?.removeEventListener('abort', onCallerAbort)
       this.liveSignals.delete(linked)
@@ -598,9 +630,10 @@ export class OpenCLIClient {
             resolve(this.request(next, nextHeaders, nextBody, redirects + 1, signal))
             return
           }
-          const chunks: Buffer[] = []
-          res.on('data', (chunk: Buffer) => chunks.push(chunk))
-          res.on('end', () => resolve({ statusCode, headers: res.headers, body: Buffer.concat(chunks) }))
+          readHttpResponse(res, this.maxResponseBytes).then(
+            (body) => resolve({ statusCode, headers: res.headers, body }),
+            reject,
+          )
         },
       )
       req.setTimeout(this.timeoutMs, () => {

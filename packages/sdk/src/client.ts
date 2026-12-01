@@ -11,7 +11,7 @@ import { SearchApi } from './api/search.js'
 import { StorageApi } from './api/storage.js'
 import { TaskApi } from './api/task.js'
 import { OpenCLIError } from './errors.js'
-import type { RpcInput, RpcMethodName, RpcResult, RpcServiceName } from './generated/catalog-types.js'
+import type { RpcInput, RpcMethodName, RpcOutput, RpcResult, RpcServiceName } from './generated/catalog-types.js'
 import { RPC_METHODS, type RpcMethod } from './generated/methods.js'
 import { socketForService } from './rpc.js'
 import { classifyProbe, type CapabilityState } from './capabilities.js'
@@ -35,13 +35,20 @@ type RpcCaller = {
     request?: RpcInput<S, M>,
     options?: RpcCallOptions,
   ): Promise<RpcResult<S, M>>
-  (
-    service: string,
-    method: string,
-    request?: Record<string, unknown>,
-    options?: RpcCallOptions,
-  ): Promise<Record<string, unknown> | Array<Record<string, unknown>>>
 }
+
+type RpcRawCaller = (
+  service: string,
+  method: string,
+  request?: Record<string, unknown>,
+  options?: RpcCallOptions,
+) => Promise<Record<string, unknown> | Array<Record<string, unknown>>>
+
+type TypedRpcOutput<S extends string, M extends string> = S extends RpcServiceName
+  ? M extends RpcMethodName<S>
+    ? RpcOutput<S, M>
+    : Record<string, unknown>
+  : Record<string, unknown>
 
 /**
  * High-level typed facade over OpenCLI.
@@ -84,7 +91,7 @@ export class UgreenNasClient {
    * Known service and method names infer the catalog request and response types.
    * Streaming methods return the collected frames; use `iterateStream` to consume each frame.
    */
-  readonly rpc: { call: RpcCaller }
+  readonly rpc: { call: RpcCaller; callRaw: RpcRawCaller }
 
   constructor(options: UgreenNasClientOptions) {
     this.catalog = options.catalog ?? loadCatalog()
@@ -97,9 +104,11 @@ export class UgreenNasClient {
     this.download = new DownloadApi(this)
     this.ctl = new CtlApi(this)
     this.search = new SearchApi(this)
+    const invoke = (service: string, method: string, request?: Record<string, unknown>, options?: RpcCallOptions) =>
+      this.rpcCall(service, method, request ?? {}, options ?? {})
     this.rpc = {
-      call: ((service: string, method: string, request?: Record<string, unknown>, options?: RpcCallOptions) =>
-        this.rpcCall(service, method, request ?? {}, options ?? {})) as RpcCaller,
+      call: invoke as RpcCaller,
+      callRaw: invoke,
     }
   }
 
@@ -116,13 +125,13 @@ export class UgreenNasClient {
     return this.call(socketId, service, method, request, options)
   }
 
-  async call(
+  async call<S extends string, M extends string>(
     socketId: string,
-    service: string,
-    method: string,
+    service: S,
+    method: M,
     request: Record<string, unknown> = {},
     options: { signal?: AbortSignal; idempotent?: boolean; retry?: number } = {},
-  ): Promise<Record<string, unknown>> {
+  ): Promise<TypedRpcOutput<S, M>> {
     const result = await this.transport.call({
       socketId,
       service,
@@ -133,7 +142,7 @@ export class UgreenNasClient {
       idempotent: options.idempotent,
       retry: options.retry,
     })
-    return unwrapOpenCLIResult(result)
+    return unwrapOpenCLIResult(result) as TypedRpcOutput<S, M>
   }
 
   async callStream(

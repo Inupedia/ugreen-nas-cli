@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto'
-import { createReadStream, createWriteStream } from 'node:fs'
-import { rename, rm, stat } from 'node:fs/promises'
-import { basename } from 'node:path'
-import { once } from 'node:events'
+import { createHash, randomBytes } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import type { FileHandle } from 'node:fs/promises'
+import { open, rename, rm, stat } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { OpenCLIError } from '../errors.js'
@@ -33,15 +33,50 @@ function sameSnapshot(left: FileSnapshot, right: FileSnapshot): boolean {
   return left.size === right.size && left.mtimeMs === right.mtimeMs && left.ino === right.ino
 }
 
-async function replaceFile(from: string, to: string): Promise<void> {
+async function fileExists(path: string): Promise<boolean> {
   try {
-    await rename(from, to)
+    await stat(path)
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+}
+
+async function writeAll(handle: FileHandle, chunk: Buffer): Promise<void> {
+  let offset = 0
+  while (offset < chunk.length) {
+    const { bytesWritten } = await handle.write(chunk, offset)
+    if (bytesWritten <= 0) throw new OpenCLIError('The local download write stalled', { code: 'network' })
+    offset += bytesWritten
+  }
+}
+
+/**
+ * Publish a complete temp file.
+ * POSIX rename replaces the destination. If that is refused, move the destination aside and put it back when the new name fails.
+ */
+async function commitTempFile(partial: string, dest: string, overwrite: boolean): Promise<void> {
+  const exists = await fileExists(dest)
+  if (exists && !overwrite) {
+    throw new OpenCLIError('Refusing to overwrite a local file. Pass overwrite: true.', { code: 'local_exists' })
+  }
+  try {
+    await rename(partial, dest)
+    return
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
-    if (code !== 'EEXIST' && code !== 'EPERM') throw error
-    await rm(to, { force: true })
-    await rename(from, to)
+    if (!exists || (code !== 'EEXIST' && code !== 'EPERM')) throw error
   }
+  const backup = `${dest}.${randomBytes(6).toString('hex')}.bak`
+  await rename(dest, backup)
+  try {
+    await rename(partial, dest)
+  } catch (error) {
+    await rename(backup, dest).catch(() => undefined)
+    throw error
+  }
+  await rm(backup, { force: true })
 }
 
 async function* withProgress(source: Readable, onProgress?: (progress: { transferred: number }) => void, signal?: AbortSignal) {
@@ -126,9 +161,10 @@ export class FileApi extends ApiBase {
 
   /**
    * Write a remote file to a local path without holding the whole file in memory.
-   * Bytes go to `localPath.partial` and replace the destination only after the last chunk.
+   * Bytes go to a unique temp file created with `wx`, then replace the destination.
    * An existing destination is left untouched unless `overwrite` is set.
-   * A failed download deletes the partial file unless `keepPartial` is set.
+   * A file created by someone else during the download is also left untouched.
+   * A failed download deletes the temp file unless `keepPartial` is set.
    */
   async downloadTo(
     remotePath: string,
@@ -140,31 +176,28 @@ export class FileApi extends ApiBase {
       keepPartial?: boolean
     } = {},
   ): Promise<{ bytes: number; path: string }> {
-    try {
-      await stat(localPath)
-      if (!options.overwrite) {
-        throw new OpenCLIError('Refusing to overwrite a local file. Pass overwrite: true.', { code: 'local_exists' })
-      }
-    } catch (error) {
-      if (error instanceof OpenCLIError) throw error
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    if ((await fileExists(localPath)) && !options.overwrite) {
+      throw new OpenCLIError('Refusing to overwrite a local file. Pass overwrite: true.', { code: 'local_exists' })
     }
-    const partial = `${localPath}.partial`
-    const output = createWriteStream(partial, { flags: 'w' })
+    const partial = join(dirname(localPath), `.${basename(localPath)}.${randomBytes(8).toString('hex')}.partial`)
+    const handle = await open(partial, 'wx')
     let bytes = 0
+    let closed = false
+    const closeHandle = async () => {
+      if (closed) return
+      closed = true
+      await handle.close()
+    }
     try {
       for await (const chunk of this.downloadStream(remotePath, options)) {
-        if (!output.write(chunk)) await once(output, 'drain')
+        await writeAll(handle, chunk)
         bytes += chunk.length
       }
-      await new Promise<void>((resolve, reject) => {
-        output.once('error', reject)
-        output.end(() => resolve())
-      })
-      await replaceFile(partial, localPath)
+      await handle.sync()
+      await closeHandle()
+      await commitTempFile(partial, localPath, options.overwrite === true)
     } catch (error) {
-      output.destroy()
-      await once(output, 'close').catch(() => undefined)
+      await closeHandle().catch(() => undefined)
       if (!options.keepPartial) await rm(partial, { force: true })
       throw error
     }

@@ -20,8 +20,12 @@ describe('bundled catalog', () => {
     expect(Object.keys(RPC_METHODS)).toHaveLength(count)
     expect(socketForService('filemgr.Filemgr')).toBe('ugreen.filemgr.internal.grpc')
     const client = new UgreenNasClient({ endpoint: 'https://nas.example', token: 'ugpoa_v1.test.secret' })
-    expect(() => client.rpc.call('missing.Service', 'Nope')).toThrow(/unknown_rpc|Unknown RPC/)
+    expect(() => client.rpc.callRaw('missing.Service', 'Nope')).toThrow(/unknown_rpc|Unknown RPC/)
     expect(() => client.rpc.call('photo.Photo', 'GetPictureOptions')).toThrow(/unknown_socket|socketId/)
+    if (false) {
+      // @ts-expect-error GetOsIdentity accepts an empty message, not an arbitrary field
+      client.rpc.call('ctlserv.Internal', 'GetOsIdentity', { nope: true })
+    }
     client.close()
   })
 
@@ -29,7 +33,13 @@ describe('bundled catalog', () => {
     type Os = RpcTree['ctlserv.Internal']['GetOsIdentity']['output']
     type HasModel = Os extends { model?: string } ? true : false
     const hasModel: HasModel = true
+    const client = new UgreenNasClient({ endpoint: 'https://nas.example', token: 'ugpoa_v1.test.secret' })
+    type Identity = Awaited<ReturnType<typeof client.ctl.osIdentity>>
+    type IdentityHasModel = Identity extends { model?: string } ? true : false
+    const identityHasModel: IdentityHasModel = true
+    client.close()
     expect(hasModel).toBe(true)
+    expect(identityHasModel).toBe(true)
     expect(RPC_METHODS['ctlserv.Internal/GetOsIdentity']?.output).toBe('about.OsIdentity')
   })
 

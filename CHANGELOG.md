@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.2 — 2026-12-01
+
+### SDK
+- A download writes a unique temp file created with `wx`. The destination is replaced only by rename, and a failed rename restores the previous file
+- A file that appears during the download is left in place unless `overwrite` was set before the transfer started
+- HTTP responses reject on error, abort, or an early close, and refuse a body larger than 32 MiB
+- A UGREENlink relay is resolved again after a network or timeout failure. Only an idempotent read is retried
+- `client.rpc.call` is strictly typed. Dynamic names use `client.rpc.callRaw`. Domain methods return the generated message types
+
+### Release
+- 0.2.2 is not published. The release workflow expects Trusted Publishing on both packages before the next tag
+
 ## 0.2.1 — 2026-12-01
 
 ### SDK

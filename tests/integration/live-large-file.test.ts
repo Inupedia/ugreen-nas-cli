@@ -61,7 +61,10 @@ describe.skipIf(!enabled)('live large file', () => {
       output.once('error', reject)
     })
     const expected = hash.digest('hex')
-    const before = process.memoryUsage().heapUsed
+    const samples: Array<NodeJS.MemoryUsage> = []
+    const timer = setInterval(() => samples.push(process.memoryUsage()), 20)
+    timer.unref()
+    const baseline = process.memoryUsage()
     let remoteDir = ''
     try {
       const personal = await client.file.list(undefined, { root_type: 'ROOT_FOLDER_TYPE_PERSONAL_FOLDER', page: 1, limit: 20 })
@@ -76,13 +79,16 @@ describe.skipIf(!enabled)('live large file', () => {
       await client.file.mkdir(remoteDir)
       const remote = `${remoteDir}/blob.bin`
       await client.file.uploadFrom(remote, source, { onConflict: 'rename', verify: true, timeoutMs: 600_000 })
-      const transferred = process.memoryUsage().heapUsed
       await client.file.downloadTo(remote, copy, { overwrite: true })
       const check = createHash('sha256')
       await pipeline(createReadStream(copy), check)
       expect(check.digest('hex')).toBe(expected)
-      expect(transferred - before).toBeLessThan(bytes / 2)
+      const peak = (key: 'rss' | 'heapUsed' | 'external' | 'arrayBuffers') =>
+        samples.reduce((max, item) => Math.max(max, item[key]), baseline[key])
+      expect(peak('arrayBuffers')).toBeLessThan(bytes / 2)
+      expect(peak('rss') - baseline.rss).toBeLessThan(bytes / 2 + 32 * 1024 * 1024)
     } finally {
+      clearInterval(timer)
       if (remoteDir) {
         try {
           await client.file.remove(remoteDir, { forever: true, confirm: true })

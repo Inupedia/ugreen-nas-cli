@@ -9,7 +9,22 @@ Positioning: SDK first, CLI second, MCP ready. This is a plan. Items below say w
 - R2/R3 operations require `confirm` / `--yes`. Dry-run is labeled server or local plan
 - CI covers three operating systems. A tag publishes the SDK, then the CLI
 
-## 0.2.1 (this release)
+## 0.2.2 (this release)
+
+Landed:
+
+- Unique download temp files and rename that puts the previous file back if the replacement fails
+- HTTP response errors, early close, and a 32 MiB body limit
+- UGREENlink relay refresh after network or timeout failures, with a retry only for idempotent reads
+- `rpc.call` is strict. `rpc.callRaw` is the dynamic escape hatch. Domain methods return generated message types
+
+Still open:
+
+- npm 0.2.2 is not tagged. Trusted Publishers must be saved on both packages before that tag
+- The 88-command matrix is still a mapping. Differential coverage is four read-only cases
+- MCP adapter module
+
+## 0.2.1 (landed)
 
 Landed:
 
@@ -21,8 +36,8 @@ Landed:
 
 Still open:
 
-- npm 0.2.0 is anonymously installable and has no staged version waiting. 0.2.1 is not tagged; its release job expects Trusted Publishers on both packages
-- UGREENlink is resolved once per client, not again after the relay changes
+- npm 0.2.0 is anonymously installable and has no staged version waiting. 0.2.1 was not tagged
+- UGREENlink was resolved once per client in this revision
 - The 88-command matrix is still a mapping. Differential coverage is four read-only cases
 - A gigabyte transfer with a live SHA256 check is opt-in (`UGREEN_LARGE_BYTES`) and has not been run as a default test
 - MCP adapter module

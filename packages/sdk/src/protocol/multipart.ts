@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream/promises'
 import type { Agent as HttpAgent } from 'node:http'
 import type { Agent as HttpsAgent } from 'node:https'
 import { OpenCLIError } from '../errors.js'
+import { DEFAULT_MAX_RESPONSE_BYTES, readHttpResponse } from './http-body.js'
 
 /** Keep a multipart header on one line and escape quotes. */
 export function contentDisposition(name: string, filename?: string): string {
@@ -156,6 +157,7 @@ export async function postMultipartStream(options: Omit<MultipartPostOptions, 'p
   contentType: string
   contentLength: number
   signal?: AbortSignal
+  maxResponseBytes?: number
 }): Promise<{ statusCode: number; headers: http.IncomingHttpHeaders; body: Buffer }> {
   const lib = options.url.protocol === 'http:' ? http : https
   return new Promise((resolve, reject) => {
@@ -197,14 +199,14 @@ export async function postMultipartStream(options: Omit<MultipartPostOptions, 'p
         signal: options.signal,
       },
       (res) => {
-        const chunks: Buffer[] = []
-        res.on('data', (chunk: Buffer) => chunks.push(chunk))
-        res.on('end', () => {
-          if (settled) return
-          settled = true
-          resolve({ statusCode: res.statusCode || 0, headers: res.headers, body: Buffer.concat(chunks) })
-        })
-        res.on('error', fail)
+        readHttpResponse(res, options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES).then(
+          (body) => {
+            if (settled) return
+            settled = true
+            resolve({ statusCode: res.statusCode || 0, headers: res.headers, body })
+          },
+          fail,
+        )
       },
     )
     req.setTimeout(options.timeoutMs, () => {
