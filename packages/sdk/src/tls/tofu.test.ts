@@ -10,9 +10,9 @@ import { createAgents, loadPinStore } from './agent.js'
 
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), 'fixtures')
 const certA = readFileSync(join(fixtures, 'a.crt'))
-const keyA = readFileSync(join(fixtures, 'a.key'))
+const keyA = readFileSync(join(fixtures, 'a-key.txt'))
 const certB = readFileSync(join(fixtures, 'b.crt'))
-const keyB = readFileSync(join(fixtures, 'b.key'))
+const keyB = readFileSync(join(fixtures, 'b-key.txt'))
 
 function listen(cert: Buffer, key: Buffer) {
   const hits: string[] = []
