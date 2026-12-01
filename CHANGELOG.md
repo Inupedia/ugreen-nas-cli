@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.1 — 2026-12-01
+
+### SDK
+- Catalog generation now emits message field types and an `RpcTree`. `client.rpc.call` infers the request and response for a known method
+- `downloadTo` writes `path.partial`, replaces the destination only after the last byte, and refuses to overwrite a local file unless `overwrite` is set. A failed download deletes the partial file unless `keepPartial` is set
+- Download reads pass `AbortSignal` into the HTTP request. Upload uses `pipeline`, so a stream error destroys the request
+- Multipart filenames escape quotes and newlines
+- `uploadFrom` can be aborted while hashing and refuses to upload when the file's size, mtime, or inode changes between the hash and the body
+- HTTP, multipart upload, and WebSocket streams share one concurrency limit. A queued request can be aborted, and `close()` aborts active calls and sockets
+- `search.iterate` yields each WebSocket frame as it arrives
+
+### Release
+- The release workflow publishes with GitHub OIDC trusted publishing and does not send `NPM_TOKEN`
+- Anonymous `npm view` is required before a run is treated as published
+- 0.2.0 was accepted by the registry as a staged version and is still not anonymously installable. A bypass-2FA token cannot change that access (403). Approve it with `npm stage approve`, or configure Trusted Publishers and publish 0.2.1
+
 ## 0.2.0 — 2026-12-01
 
 ### Security

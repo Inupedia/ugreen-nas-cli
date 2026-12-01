@@ -9,16 +9,9 @@ export class SearchApi extends ApiBase {
     return this.client.callStream(SOCKET.SEARCH, SVC, 'CreateTitleStreamTask', request, timeoutMs)
   }
 
-  /**
-   * Yield title-search frames. The current transport collects the WebSocket response
-   * before the first yield, so this does not yet apply backpressure to the NAS.
-   */
+  /** Yield title-search frames as each WebSocket DATA frame arrives. */
   async *iterate(request: Record<string, unknown>, options: { timeoutMs?: number; signal?: AbortSignal } = {}) {
     if (options.signal?.aborted) throw new OpenCLIError('The search was aborted', { code: 'aborted' })
-    const frames = await this.titleStream(request, options.timeoutMs)
-    for (const frame of frames) {
-      if (options.signal?.aborted) throw new OpenCLIError('The search was aborted', { code: 'aborted' })
-      yield frame
-    }
+    yield* this.client.iterateStream(SOCKET.SEARCH, SVC, 'CreateTitleStreamTask', request, options)
   }
 }

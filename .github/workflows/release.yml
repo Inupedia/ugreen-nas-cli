@@ -12,7 +12,9 @@ on:
         default: true
 
 # A real publish requires a version tag, a green preflight, and dry_run left false.
-# npm Trusted Publishing (OIDC) can replace NPM_TOKEN later. This workflow still uses the token.
+# Auth is GitHub OIDC. Configure each package's Trusted Publisher as:
+# organization Inupedia, repository ugreen-nas-cli, workflow release.yml, environment npm-publish.
+# Do not set NPM_TOKEN on this job. A bypass-2FA token stages the version and cannot make it public.
 
 concurrency:
   group: npm-release
@@ -55,7 +57,8 @@ jobs:
       - run: node scripts/check-release.mjs
       - name: Publish SDK, then CLI
         env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           DRY_RUN: '0'
-        run: node scripts/publish-npm.mjs
+        run: |
+          npm install -g npm@12
+          if [ -f .npmrc ]; then grep -v '_authToken' .npmrc > .npmrc.public || true; mv .npmrc.public .npmrc; fi
+          node scripts/publish-npm.mjs

@@ -1,48 +1,43 @@
-name: npm visibility
+name: npm stage
 
 on:
   workflow_dispatch:
 
-# One-shot check for the packages produced by the v0.2.0 tag.
-# A missing public package is published from that tag; a private package is made public.
+# Lists staged versions with the legacy NPM_TOKEN and checks anonymous visibility.
+# Approving a staged version requires an interactive 2FA session (`npm stage approve`).
+# This workflow does not publish and does not change package access.
 
 jobs:
-  verify:
+  list:
     runs-on: ubuntu-latest
     environment: npm-publish
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: v0.2.0
-      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - name: Confirm public packages
+      - name: Show staged versions
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          set -euo pipefail
-          public_view() {
-            env -u NODE_AUTH_TOKEN -u NPM_TOKEN npm view "$1@0.2.0" version
-          }
-          for name in @inupedia/ugreen-nas-sdk @inupedia/ugreen-nas-cli; do
-            if public_view "$name"; then
-              echo "public $name@0.2.0"
-              continue
-            fi
-            npm access set status=public "$name" || true
-            if public_view "$name"; then
-              echo "made public $name@0.2.0"
-              continue
-            fi
-            echo "$name@0.2.0 is staged or private; setting public access"
-            npm access set status=public "$name"
-            public_view "$name"
-          done
+          set +e
+          npm install -g npm@12
+          echo "npm $(npm --version)"
+          npm whoami
+          echo "--- stage sdk ---"
+          npm stage list @inupedia/ugreen-nas-sdk
+          echo "--- stage cli ---"
+          npm stage list @inupedia/ugreen-nas-cli
+          echo "--- anonymous view ---"
+          missing=0
+          env -u NODE_AUTH_TOKEN -u NPM_TOKEN npm view @inupedia/ugreen-nas-sdk version || missing=1
+          env -u NODE_AUTH_TOKEN -u NPM_TOKEN npm view @inupedia/ugreen-nas-cli version || missing=1
+          if [ "$missing" -ne 0 ]; then
+            echo "The packages are not anonymously installable."
+            echo "Approve a staged version with: npm login && npm stage list <pkg> && npm stage approve <id>"
+            echo "For later releases, add a Trusted Publisher: Inupedia / ugreen-nas-cli / release.yml / npm-publish."
+            exit 1
+          fi

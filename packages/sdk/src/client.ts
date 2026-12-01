@@ -11,12 +11,36 @@ import { SearchApi } from './api/search.js'
 import { StorageApi } from './api/storage.js'
 import { TaskApi } from './api/task.js'
 import { OpenCLIError } from './errors.js'
+import type { RpcInput, RpcMethodName, RpcResult, RpcServiceName } from './generated/catalog-types.js'
 import { RPC_METHODS, type RpcMethod } from './generated/methods.js'
 import { socketForService } from './rpc.js'
 import { classifyProbe, type CapabilityState } from './capabilities.js'
 
 export type UgreenNasClientOptions = OpenCLIClientOptions & {
   catalog?: ProtoCatalog
+}
+
+export type RpcCallOptions = {
+  socketId?: string
+  signal?: AbortSignal
+  timeoutMs?: number
+  idempotent?: boolean
+  retry?: number
+}
+
+type RpcCaller = {
+  <S extends RpcServiceName, M extends RpcMethodName<S>>(
+    service: S,
+    method: M,
+    request?: RpcInput<S, M>,
+    options?: RpcCallOptions,
+  ): Promise<RpcResult<S, M>>
+  (
+    service: string,
+    method: string,
+    request?: Record<string, unknown>,
+    options?: RpcCallOptions,
+  ): Promise<Record<string, unknown> | Array<Record<string, unknown>>>
 }
 
 /**
@@ -34,19 +58,6 @@ export class UgreenNasClient {
   readonly download: DownloadApi
   readonly ctl: CtlApi
   readonly search: SearchApi
-
-  constructor(options: UgreenNasClientOptions) {
-    this.catalog = options.catalog ?? loadCatalog()
-    this.transport = new OpenCLIClient(options)
-    this.file = new FileApi(this)
-    this.storage = new StorageApi(this)
-    this.task = new TaskApi(this)
-    this.app = new AppApi(this)
-    this.docker = new DockerApi(this)
-    this.download = new DownloadApi(this)
-    this.ctl = new CtlApi(this)
-    this.search = new SearchApi(this)
-  }
 
   get endpoint(): string {
     return this.transport.endpoint
@@ -68,25 +79,31 @@ export class UgreenNasClient {
     return this.transport.status()
   }
 
-  readonly rpc = {
-    /**
-     * Low-level call. A catalog entry is not exposed as a CLI or MCP tool.
-     * Streaming methods return the collected frames.
-     */
-    call: (
-      service: string,
-      method: string,
-      request: Record<string, unknown> = {},
-      options: { socketId?: string; signal?: AbortSignal; timeoutMs?: number; idempotent?: boolean; retry?: number } = {},
-    ) => this.rpcCall(service, method, request, options),
+  /**
+   * Low-level call. A catalog entry is not exposed as a CLI or MCP tool.
+   * Known service and method names infer the catalog request and response types.
+   * Streaming methods return the collected frames; use `iterateStream` to consume each frame.
+   */
+  readonly rpc: { call: RpcCaller }
+
+  constructor(options: UgreenNasClientOptions) {
+    this.catalog = options.catalog ?? loadCatalog()
+    this.transport = new OpenCLIClient(options)
+    this.file = new FileApi(this)
+    this.storage = new StorageApi(this)
+    this.task = new TaskApi(this)
+    this.app = new AppApi(this)
+    this.docker = new DockerApi(this)
+    this.download = new DownloadApi(this)
+    this.ctl = new CtlApi(this)
+    this.search = new SearchApi(this)
+    this.rpc = {
+      call: ((service: string, method: string, request?: Record<string, unknown>, options?: RpcCallOptions) =>
+        this.rpcCall(service, method, request ?? {}, options ?? {})) as RpcCaller,
+    }
   }
 
-  private rpcCall(
-    service: string,
-    method: string,
-    request: Record<string, unknown>,
-    options: { socketId?: string; signal?: AbortSignal; timeoutMs?: number; idempotent?: boolean; retry?: number },
-  ) {
+  private rpcCall(service: string, method: string, request: Record<string, unknown>, options: RpcCallOptions) {
     const spec: RpcMethod | undefined = RPC_METHODS[`${service}/${method}`]
     if (!spec) throw new OpenCLIError(`Unknown RPC ${service}/${method}`, { code: 'unknown_rpc' })
     const socketId = options.socketId || socketForService(service)
@@ -94,7 +111,7 @@ export class UgreenNasClient {
       throw new OpenCLIError(`No socket mapping for ${service}. Pass socketId.`, { code: 'unknown_socket' })
     }
     if (spec.serverStreaming || spec.clientStreaming) {
-      return this.callStream(socketId, service, method, request, options.timeoutMs)
+      return this.callStream(socketId, service, method, request, options.timeoutMs, undefined, options.signal)
     }
     return this.call(socketId, service, method, request, options)
   }
@@ -126,6 +143,7 @@ export class UgreenNasClient {
     request: Record<string, unknown> = {},
     timeoutMs?: number,
     moreRequests?: Record<string, unknown>[],
+    signal?: AbortSignal,
   ): Promise<Record<string, unknown>[]> {
     return this.transport.callStream({
       socketId,
@@ -135,6 +153,26 @@ export class UgreenNasClient {
       catalog: this.catalog,
       timeoutMs,
       moreRequests,
+      signal,
+    })
+  }
+
+  iterateStream(
+    socketId: string,
+    service: string,
+    method: string,
+    request: Record<string, unknown> = {},
+    options: { timeoutMs?: number; signal?: AbortSignal; moreRequests?: Record<string, unknown>[] } = {},
+  ): AsyncGenerator<Record<string, unknown>> {
+    return this.transport.iterateStream({
+      socketId,
+      service,
+      method,
+      request,
+      catalog: this.catalog,
+      timeoutMs: options.timeoutMs,
+      moreRequests: options.moreRequests,
+      signal: options.signal,
     })
   }
 

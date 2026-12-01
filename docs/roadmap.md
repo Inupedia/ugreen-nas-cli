@@ -9,7 +9,25 @@ Positioning: SDK first, CLI second, MCP ready. This is a plan. Items below say w
 - R2/R3 operations require `confirm` / `--yes`. Dry-run is labeled server or local plan
 - CI covers three operating systems. A tag publishes the SDK, then the CLI
 
-## 0.2.0 (this release)
+## 0.2.1 (this release)
+
+Landed:
+
+- Generated field types for catalog messages, and `client.rpc.call` infers those types
+- Downloads use a `.partial` file, do not overwrite a local path unless asked, and pass `AbortSignal` into the read
+- Uploads, HTTP calls, and WebSocket streams share the client concurrency limit. `close()` aborts them
+- Search iteration yields WebSocket frames as they arrive
+- Release publishes with OIDC. A version is not treated as published until an anonymous `npm view` succeeds
+
+Still open:
+
+- npm 0.2.0 is staged and not anonymously installable until it is approved with 2FA, or until Trusted Publishers exist and 0.2.1 is tagged
+- UGREENlink is resolved once per client, not again after the relay changes
+- The 88-command matrix is still a mapping. Differential coverage is four read-only cases
+- A gigabyte transfer with a live SHA256 check is opt-in (`UGREEN_LARGE_BYTES`) and has not been run as a default test
+- MCP adapter module
+
+## 0.2.0 (landed)
 
 Landed:
 
@@ -21,14 +39,6 @@ Landed:
 - `close()`, status, a per-client concurrency limit, `AbortSignal`, and retry only when `idempotent` is set
 - `capabilities()` probes a few read calls and leaves write and delete as `unknown`
 - `unc-diff` compares identity strings, volume counts, and CPU field shape
-
-Still open:
-
-- Generated field interfaces for every protobuf message
-- Search iteration still waits for the WebSocket to finish before the first yield
-- UGREENlink is resolved once per client, not again after the relay changes
-- The 88-command matrix is still a mapping. Differential coverage is four read-only cases
-- MCP adapter module
 
 ## 0.3.0 (not implemented)
 

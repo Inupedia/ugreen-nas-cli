@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 /**
- * Publish SDK, then CLI. A 409 for the same version is treated as already published
- * so a failed run can be retried safely. Does nothing when DRY_RUN=1.
+ * Publish SDK, then CLI. A 409 is "already published" only when an anonymous
+ * `npm view` can see that version. Does nothing when DRY_RUN=1.
  *
- * Auth: NPM_TOKEN (npm Trusted Publishing / OIDC can replace this later).
+ * GitHub Actions publishes with Trusted Publishing (OIDC). NPM_TOKEN is a legacy
+ * fallback: a bypass-2FA granular token can stage a version and then cannot
+ * change package access.
  */
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
@@ -28,40 +30,34 @@ function npmView(name, version) {
 }
 
 function ensurePublic(name, version) {
-  const authEnv = {
-    ...process.env,
-    npm_config_registry: 'https://registry.npmjs.org',
-    NODE_AUTH_TOKEN: token,
-    NPM_TOKEN: token,
-  }
-  const access = spawnSync('npm', ['access', 'set', `status=public`, name], { encoding: 'utf8', env: authEnv })
-  if (access.stdout) console.log(access.stdout)
-  if (access.stderr) console.log(access.stderr)
   const view = spawnSync('npm', ['view', `${name}@${version}`, 'version'], {
     encoding: 'utf8',
     env: { ...process.env, NODE_AUTH_TOKEN: '', NPM_TOKEN: '', npm_config_registry: 'https://registry.npmjs.org' },
   })
-  if (view.status !== 0 || !view.stdout.includes(version)) {
-    console.error(view.stdout)
-    console.error(view.stderr)
-    console.error(`${name}@${version} is not publicly visible on registry.npmjs.org`)
-    process.exit(1)
-  }
+  if (view.status === 0 && view.stdout.includes(version)) return
+  console.error(view.stdout)
+  console.error(view.stderr)
+  console.error(`${name}@${version} is not anonymously installable from registry.npmjs.org.`)
+  console.error('If npm stage list shows this version, approve it with 2FA: npm stage approve <id>.')
+  console.error('Trusted Publishing for the next release: npmjs package settings, GitHub Actions,')
+  console.error('organization Inupedia, repository ugreen-nas-cli, workflow release.yml, environment npm-publish, allow npm publish.')
+  process.exit(1)
 }
 
 function publish(rel) {
   const pkg = readVersion(rel)
   const args = ['publish', '--access', 'public', '--no-git-checks']
+  if (process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) args.push('--provenance')
   if (dryRun) args.push('--dry-run')
+  const env = { ...process.env, npm_config_registry: 'https://registry.npmjs.org' }
+  if (token) {
+    env.NODE_AUTH_TOKEN = token
+    env.NPM_TOKEN = token
+  }
   const result = spawnSync('pnpm', args, {
     cwd: join(root, rel.replace(/\/package\.json$/, '')),
     encoding: 'utf8',
-    env: {
-      ...process.env,
-      npm_config_registry: 'https://registry.npmjs.org',
-      NODE_AUTH_TOKEN: token,
-      NPM_TOKEN: token,
-    },
+    env,
   })
   const output = `${result.stdout || ''}\n${result.stderr || ''}`
   console.log(output)
@@ -79,9 +75,17 @@ function publish(rel) {
   process.exit(result.status || 1)
 }
 
-if (!dryRun && !token) {
-  console.error('NPM_TOKEN is required to publish')
+const oidc = Boolean(process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN)
+if (!dryRun && !token && !oidc) {
+  console.error('Refusing to publish. Configure npm Trusted Publishing (OIDC) or set NPM_TOKEN.')
   process.exit(1)
+}
+if (!dryRun && token && oidc) {
+  console.error('OIDC is available. Unset NPM_TOKEN so publish does not use a bypass-2FA token.')
+  process.exit(1)
+}
+if (!dryRun && oidc) {
+  console.log('Publishing with GitHub OIDC trusted publishing')
 }
 
 const eventName = process.env.GITHUB_EVENT_NAME || (dryRun ? 'workflow_dispatch' : 'push')

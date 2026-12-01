@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { UgreenNasClient } from '../client.js'
+import type { RpcTree } from '../generated/catalog-types.js'
 import { RPC_METHODS } from '../generated/methods.js'
 import { socketForService } from '../rpc.js'
 import { loadCatalog } from './index.js'
@@ -22,6 +23,14 @@ describe('bundled catalog', () => {
     expect(() => client.rpc.call('missing.Service', 'Nope')).toThrow(/unknown_rpc|Unknown RPC/)
     expect(() => client.rpc.call('photo.Photo', 'GetPictureOptions')).toThrow(/unknown_socket|socketId/)
     client.close()
+  })
+
+  it('types GetOsIdentity from the generated catalog', () => {
+    type Os = RpcTree['ctlserv.Internal']['GetOsIdentity']['output']
+    type HasModel = Os extends { model?: string } ? true : false
+    const hasModel: HasModel = true
+    expect(hasModel).toBe(true)
+    expect(RPC_METHODS['ctlserv.Internal/GetOsIdentity']?.output).toBe('about.OsIdentity')
   })
 
   it('includes GetOsIdentity', () => {

@@ -17,6 +17,14 @@ import { SDK_USER_AGENT } from '../version.js'
 import { decodeMessage, encodeMessage, methodSchema } from './protobuf.js'
 import { detectUgreenlinkId, normalizeEndpoint, resolveEndpoint } from './endpoint.js'
 const STREAM_FRAME = { DATA: 0x01, HALF_CLOSE: 0x02, CANCEL: 0x03, STATUS: 0x13 } as const
+
+type Waiter = {
+  settled: boolean
+  wake: () => void
+  onAbort: () => void
+}
+
+type StreamItem = { frame?: Record<string, unknown>; error?: Error; done?: boolean }
 const MAX_REDIRECTS = 5
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308])
 
@@ -126,7 +134,9 @@ export class OpenCLIClient {
   maxConcurrent: number
   closed = false
   private inflight = 0
-  private readonly waiters: Array<() => void> = []
+  private readonly waiters: Waiter[] = []
+  private readonly liveSignals = new Set<AbortController>()
+  private readonly sockets = new Set<WebSocket>()
   private resolvePromise: Promise<string> | null = null
   private resolved = false
 
@@ -191,34 +201,88 @@ export class OpenCLIClient {
 
   close(): void {
     this.closed = true
+    for (const controller of this.liveSignals) controller.abort()
+    for (const socket of this.sockets) {
+      try {
+        socket.terminate()
+      } catch {
+        /* already closed */
+      }
+    }
+    this.sockets.clear()
+    const pending = this.waiters.splice(0)
+    for (const waiter of pending) waiter.wake()
     this.httpAgent.destroy()
     this.httpsAgent.destroy()
-    const pending = this.waiters.splice(0)
-    for (const wake of pending) wake()
   }
 
-  private acquire(): Promise<void> {
+  private acquire(signal?: AbortSignal): Promise<void> {
     if (this.closed) return Promise.reject(new OpenCLIError('Client is closed', { code: 'closed' }))
+    if (signal?.aborted) {
+      return Promise.reject(new OpenCLIError(this.closed ? 'Client is closed' : 'The request was aborted', { code: this.closed ? 'closed' : 'aborted' }))
+    }
     if (this.inflight < this.maxConcurrent) {
       this.inflight += 1
       return Promise.resolve()
     }
     return new Promise((resolve, reject) => {
-      this.waiters.push(() => {
-        if (this.closed) {
-          reject(new OpenCLIError('Client is closed', { code: 'closed' }))
-          return
-        }
-        this.inflight += 1
-        resolve()
-      })
+      const entry: Waiter = {
+        settled: false,
+        wake: () => {
+          if (entry.settled) return
+          entry.settled = true
+          signal?.removeEventListener('abort', entry.onAbort)
+          if (this.closed || signal?.aborted) {
+            reject(new OpenCLIError(this.closed ? 'Client is closed' : 'The request was aborted', { code: this.closed ? 'closed' : 'aborted' }))
+            return
+          }
+          this.inflight += 1
+          resolve()
+        },
+        onAbort: () => {
+          if (entry.settled) return
+          entry.settled = true
+          const index = this.waiters.indexOf(entry)
+          if (index >= 0) this.waiters.splice(index, 1)
+          signal?.removeEventListener('abort', entry.onAbort)
+          reject(new OpenCLIError(this.closed ? 'Client is closed' : 'The request was aborted', { code: this.closed ? 'closed' : 'aborted' }))
+        },
+      }
+      this.waiters.push(entry)
+      signal?.addEventListener('abort', entry.onAbort)
     })
   }
 
   private release(): void {
     this.inflight = Math.max(0, this.inflight - 1)
     const next = this.waiters.shift()
-    next?.()
+    next?.wake()
+  }
+
+  /**
+   * Run one NAS operation under the client concurrency limit.
+   * The linked signal aborts when the caller aborts or when `close()` runs.
+   */
+  async schedule<T>(signal: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    if (this.closed) throw new OpenCLIError('Client is closed', { code: 'closed' })
+    const linked = new AbortController()
+    const onAbort = () => linked.abort()
+    if (signal?.aborted) linked.abort()
+    else signal?.addEventListener('abort', onAbort)
+    this.liveSignals.add(linked)
+    let acquired = false
+    try {
+      await this.acquire(linked.signal)
+      acquired = true
+      if (linked.signal.aborted) {
+        throw new OpenCLIError(this.closed ? 'Client is closed' : 'The request was aborted', { code: this.closed ? 'closed' : 'aborted' })
+      }
+      return await run(linked.signal)
+    } finally {
+      signal?.removeEventListener('abort', onAbort)
+      this.liveSignals.delete(linked)
+      if (acquired) this.release()
+    }
   }
 
   /** Refuse to attach a bearer token to plaintext HTTP unless explicitly allowed. */
@@ -237,16 +301,13 @@ export class OpenCLIClient {
     const attempts = options.idempotent === true ? Math.min(3, Math.max(1, Number(options.retry) || 1)) : 1
     let last: unknown
     for (let attempt = 0; attempt < attempts; attempt++) {
-      await this.acquire()
       try {
-        return await this.callOnce(options)
+        return await this.schedule(options.signal, (signal) => this.callOnce({ ...options, signal }))
       } catch (error) {
         last = error
         const code = error instanceof OpenCLIError ? error.code : ''
         const retryable = code === 'timeout' || code === 'network'
         if (attempt + 1 >= attempts || !retryable) throw error
-      } finally {
-        this.release()
       }
     }
     throw last
@@ -313,70 +374,105 @@ export class OpenCLIClient {
       moreRequests?: Record<string, unknown>[]
     },
   ): Promise<Record<string, unknown>[]> {
-    if (this.closed) throw new OpenCLIError('Client is closed', { code: 'closed' })
-    if (options.signal?.aborted) throw new OpenCLIError('The request was aborted', { code: 'aborted' })
-    await this.acquire()
-    try {
-      return await this.streamOnce(options)
-    } finally {
-      this.release()
-    }
+    const messages: Record<string, unknown>[] = []
+    for await (const message of this.iterateStream(options)) messages.push(message)
+    return messages
   }
 
-  private async streamOnce(
+  /**
+   * Yield WebSocket DATA frames as they arrive. A paused consumer pauses the socket,
+   * so the NAS is not asked to fill an unbounded local buffer.
+   */
+  async *iterateStream(
     options: CallOptions & {
       timeoutMs?: number
       moreRequests?: Record<string, unknown>[]
     },
-  ): Promise<Record<string, unknown>[]> {
+  ): AsyncGenerator<Record<string, unknown>> {
+    if (this.closed) throw new OpenCLIError('Client is closed', { code: 'closed' })
+    if (options.signal?.aborted) throw new OpenCLIError('The stream was aborted', { code: 'aborted' })
     if (!this.configured) throw new OpenCLIError('NAS endpoint or access token is not configured', { code: 'not_configured' })
-    const endpoint = await this.ensureEndpoint()
-    const url = new URL(endpoint)
-    this.assertProtectedTransport(url)
-    const { inputType, outputType } = methodSchema(options.catalog, options.service, options.method)
-    const frames = [options.request || {}, ...(options.moreRequests || [])].map((req) =>
-      encodeMessage(options.catalog, inputType, req),
-    )
-    const protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
-    const fullMethod = `${options.service}/${options.method}`.replace(/^\/+/, '')
-    const wsUrl = `${protocol}//${url.host}${url.pathname.replace(/\/$/, '')}/ugreen/opencli/v1/${encodeURIComponent(options.socketId)}/${fullMethod}`
-    const waitMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : this.timeoutMs
-    const messages: Record<string, unknown>[] = []
-
-    return new Promise((resolve, reject) => {
-      let settled = false
-      let gotStatus = false
-      let timer: ReturnType<typeof setTimeout>
-      const socket = new WebSocket(wsUrl, ['ugreen.opencli.grpc-stream.v1'], {
+    const linked = new AbortController()
+    const onCallerAbort = () => linked.abort()
+    if (options.signal?.aborted) linked.abort()
+    else options.signal?.addEventListener('abort', onCallerAbort)
+    this.liveSignals.add(linked)
+    let acquired = false
+    let socket: WebSocket | undefined
+    let received = 0
+    try {
+      await this.acquire(linked.signal)
+      acquired = true
+      if (linked.signal.aborted) {
+        throw new OpenCLIError(this.closed ? 'Client is closed' : 'The stream was aborted', { code: this.closed ? 'closed' : 'aborted' })
+      }
+      const endpoint = await this.ensureEndpoint()
+      const url = new URL(endpoint)
+      this.assertProtectedTransport(url)
+      const { inputType, outputType } = methodSchema(options.catalog, options.service, options.method)
+      const frames = [options.request || {}, ...(options.moreRequests || [])].map((req) =>
+        encodeMessage(options.catalog, inputType, req),
+      )
+      const protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+      const fullMethod = `${options.service}/${options.method}`.replace(/^\/+/, '')
+      const wsUrl = `${protocol}//${url.host}${url.pathname.replace(/\/$/, '')}/ugreen/opencli/v1/${encodeURIComponent(options.socketId)}/${fullMethod}`
+      const waitMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : this.timeoutMs
+      socket = new WebSocket(wsUrl, ['ugreen.opencli.grpc-stream.v1'], {
         headers: { Authorization: `Bearer ${this.token}`, 'User-Agent': this.userAgent },
         rejectUnauthorized: this.rejectUnauthorized,
         agent: url.protocol === 'https:' ? this.httpsAgent : undefined,
         handshakeTimeout: waitMs,
         perMessageDeflate: false,
       })
-      const finish = (error?: Error) => {
+      this.sockets.add(socket)
+      const queue: StreamItem[] = []
+      let notify: (() => void) | null = null
+      let settled = false
+      let gotStatus = false
+      const push = (item: StreamItem) => {
         if (settled) return
-        settled = true
-        clearTimeout(timer)
+        if (item.error || item.done) settled = true
+        queue.push(item)
+        if (queue.length > 0) {
+          try {
+            socket?.pause()
+          } catch {
+            /* not open yet */
+          }
+        }
+        notify?.()
+        notify = null
+      }
+      const timer = setTimeout(() => {
+        push({ error: new OpenCLIError(`OpenCLI stream timed out (${waitMs}ms)`, { code: 'timeout' }) })
         try {
-          socket.close()
+          socket?.terminate()
         } catch {
           /* already closed */
         }
-        if (error) reject(error)
-        else resolve(messages)
-      }
-      timer = setTimeout(() => {
-        finish(new OpenCLIError(`OpenCLI stream timed out (${waitMs}ms)`, { code: 'timeout' }))
       }, waitMs)
+      linked.signal.addEventListener(
+        'abort',
+        () => {
+          push({
+            error: new OpenCLIError(this.closed ? 'Client is closed' : 'The stream was aborted', {
+              code: this.closed ? 'closed' : 'aborted',
+            }),
+          })
+          try {
+            socket?.terminate()
+          } catch {
+            /* already closed */
+          }
+        },
+        { once: true },
+      )
       socket.on('open', () => {
         try {
-          for (const body of frames) {
-            socket.send(Buffer.concat([Buffer.from([STREAM_FRAME.DATA]), body]))
-          }
-          socket.send(Buffer.from([STREAM_FRAME.HALF_CLOSE]))
+          for (const body of frames) socket!.send(Buffer.concat([Buffer.from([STREAM_FRAME.DATA]), body]))
+          socket!.send(Buffer.from([STREAM_FRAME.HALF_CLOSE]))
         } catch (error) {
-          finish(new OpenCLIError(`OpenCLI stream send failed: ${(error as Error).message}`, { code: 'network' }))
+          push({ error: new OpenCLIError(`OpenCLI stream send failed: ${(error as Error).message}`, { code: 'network' }) })
         }
       })
       socket.on('message', (data) => {
@@ -386,45 +482,70 @@ export class OpenCLIClient {
         const payload = buffer.subarray(1)
         if (type === STREAM_FRAME.DATA) {
           try {
-            messages.push(decodeMessage(options.catalog, outputType, payload))
+            received += 1
+            push({ frame: decodeMessage(options.catalog, outputType, payload) })
           } catch (error) {
-            finish(new OpenCLIError(`OpenCLI stream decode failed: ${(error as Error).message}`, { code: 'decode_failed' }))
+            push({ error: new OpenCLIError(`OpenCLI stream decode failed: ${(error as Error).message}`, { code: 'decode_failed' }) })
           }
         } else if (type === STREAM_FRAME.STATUS) {
           gotStatus = true
+          clearTimeout(timer)
           if (payload.length === 0) {
-            finish()
+            push({ done: true })
             return
           }
           const status = decodeStreamStatus(payload)
-          finish(new OpenCLIError(status.message || 'OpenCLI stream failed', { code: 'stream_error' }))
+          push({ error: new OpenCLIError(status.message || 'OpenCLI stream failed', { code: 'stream_error' }) })
         }
       })
-      const onAbort = () => {
+      socket.on('error', (error) => {
+        clearTimeout(timer)
+        push({ error: new OpenCLIError(`Cannot connect to NAS stream: ${error.message}`, { code: 'network', cause: error }) })
+      })
+      socket.on('close', (code, reason) => {
+        clearTimeout(timer)
+        if (gotStatus || settled) {
+          push({ done: true })
+          return
+        }
+        push({
+          error: new OpenCLIError(
+            `OpenCLI stream closed without STATUS (code ${code}${reason?.length ? ': ' + reason.toString() : ''}, received ${received} frames)`,
+            { code: 'stream_closed' },
+          ),
+        })
+      })
+      for (;;) {
+        while (queue.length === 0) {
+          await new Promise<void>((resolve) => {
+            notify = resolve
+          })
+        }
+        const item = queue.shift()!
+        if (queue.length === 0 && socket.readyState === WebSocket.OPEN) {
+          try {
+            socket.resume()
+          } catch {
+            /* closing */
+          }
+        }
+        if (item.error) throw item.error
+        if (item.done) return
+        if (item.frame) yield item.frame
+      }
+    } finally {
+      options.signal?.removeEventListener('abort', onCallerAbort)
+      this.liveSignals.delete(linked)
+      if (socket) {
+        this.sockets.delete(socket)
         try {
-          socket.close()
+          socket.terminate()
         } catch {
           /* already closed */
         }
-        finish(new OpenCLIError('The stream was aborted', { code: 'aborted' }))
       }
-      options.signal?.addEventListener('abort', onAbort, { once: true })
-      socket.on('error', (error) => {
-        finish(new OpenCLIError(`Cannot connect to NAS stream: ${error.message}`, { code: 'network', cause: error }))
-      })
-      socket.on('close', (code, reason) => {
-        if (settled) return
-        if ((code === 1000 || code === 1005) && gotStatus) finish()
-        else {
-          finish(
-            new OpenCLIError(
-              `OpenCLI stream closed without STATUS (code ${code}${reason?.length ? ': ' + reason.toString() : ''}, received ${messages.length} frames)`,
-              { code: 'stream_closed' },
-            ),
-          )
-        }
-      })
-    })
+      if (acquired) this.release()
+    }
   }
 
   request(
@@ -487,7 +608,9 @@ export class OpenCLIClient {
       })
       req.on('error', (error) => {
         if (error instanceof OpenCLIError) reject(error)
-        else if ((error as { name?: string }).name === 'AbortError') reject(new OpenCLIError('The request was aborted', { code: 'aborted', cause: error }))
+        else if ((error as { name?: string }).name === 'AbortError') {
+          reject(new OpenCLIError(this.closed ? 'Client is closed' : 'The request was aborted', { code: this.closed ? 'closed' : 'aborted', cause: error }))
+        }
         else reject(new OpenCLIError(`Cannot connect to NAS: ${error.message}`, { code: 'network', cause: error }))
       })
       req.end(body)

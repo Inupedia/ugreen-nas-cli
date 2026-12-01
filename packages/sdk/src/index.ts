@@ -16,6 +16,7 @@ export { requireConfirmation, localPlan, asServerDryRun, type RiskLevel, type Mu
 export { classifyProbe, type CapabilityState } from './capabilities.js'
 export { socketForService } from './rpc.js'
 export { RPC_METHODS, type RpcMethod } from './generated/methods.js'
+export type { CatalogMessages, RpcTree, RpcServiceName, RpcMethodName, RpcInput, RpcOutput, RpcResult } from './generated/catalog-types.js'
 export { loadPinStore } from './tls/agent.js'
 export { redactSecrets, redactValue } from './util/redact.js'
 export type { TlsMode, TlsOptions } from './tls/agent.js'

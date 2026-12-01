@@ -80,6 +80,49 @@ describe('connection lifecycle', () => {
     await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
   })
 
+  it('aborts a queued request before it reaches the server', async () => {
+    let connections = 0
+    let opened: () => void = () => {}
+    const gate = new Promise<void>((resolve) => {
+      opened = resolve
+    })
+    const server = http.createServer((req, res) => {
+      connections += 1
+      opened()
+      req.resume()
+      setTimeout(() => {
+        res.writeHead(200, { 'content-type': 'application/x-protobuf', 'x-grpc-code': '0' })
+        res.end(payload())
+      }, 200)
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as { port: number }
+    const client = new OpenCLIClient({
+      endpoint: `http://127.0.0.1:${port}`,
+      token: 'ugpoa_v1.test.secret',
+      allowInsecureHttp: true,
+      maxConcurrent: 1,
+      timeoutMs: 5_000,
+    })
+    const first = client.call({ socketId: 's', service: 'demo.Svc', method: 'Echo', request: {}, catalog })
+    await gate
+    const controller = new AbortController()
+    const second = client.call({
+      socketId: 's',
+      service: 'demo.Svc',
+      method: 'Echo',
+      request: {},
+      catalog,
+      signal: controller.signal,
+    })
+    controller.abort()
+    await expect(second).rejects.toMatchObject({ code: 'aborted' })
+    expect(connections).toBe(1)
+    client.close()
+    await expect(first).rejects.toMatchObject({ code: 'closed' })
+    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+  })
+
   it('does not retry a call unless it is marked idempotent', async () => {
     let hits = 0
     const server = http.createServer((req, res) => {
