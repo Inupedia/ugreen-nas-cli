@@ -11,9 +11,9 @@ Independent open-source **UGREEN NAS SDK** and **CLI**, implementing the UGOS Pr
 
 ## Status
 
-`0.1.0` — OpenCLI transport (unary + streaming), UGREENlink, TLS-strict by default, domain APIs, and CLI are usable on real NAS **without** official `unc`.
+`0.1.1` — OpenCLI transport (unary + streaming), UGREENlink, TLS-strict by default, domain APIs, and CLI are usable on real NAS **without** official `unc`.
 
-Verified live: OS identity, storage, task overview, apps, docker, shared file list, search stream, isolated home-dir write/delete, and unc differential smoke. MCP catalog parity: **88/88** fully mapped (SDK+CLI), **0** partial, **0** missing — see [coverage matrix](./docs/reports/coverage-matrix.md).
+Verified live: OS identity, storage, task overview, apps, docker, shared file list, search stream, isolated home-dir write/delete, and unc differential smoke. MCP catalog parity: **88/88 mapped** (SDK+CLI). That count is a command mapping, not a full compatibility proof. See [coverage matrix](./docs/reports/coverage-matrix.md) and [roadmap](./docs/roadmap.md).
 
 ## Quick start
 
@@ -53,8 +53,12 @@ const volumes = await client.storage.volumes()
 | Mode | Use |
 |------|-----|
 | `strict` (default) | Verify certificates (UGREENlink / proper TLS) |
-| `tofu` | Trust-on-first-use pin for LAN self-signed certs |
+| `tofu` | Pin the certificate inside the TLS handshake, before the token is sent |
 | `insecure` | Explicit opt-in only — never used for “compatibility” |
+
+Plaintext `http://` does not carry a token unless `allowInsecureHttp` is set. Redirects cannot downgrade HTTPS to HTTP, and a cross-host redirect drops `Authorization`.
+
+`--device <id>` uses only that profile. If `UGREEN_NAS_URL` or `UGREEN_NAS_UGLINK_ID` names a different NAS, the CLI exits with `device_mismatch` instead of switching devices. R2/R3 commands (`file rm`, overwrite, move, container stop, uninstall) need `--yes`. `--dry-run` is a server preview only when the RPC has `is_dry_run`; otherwise it is a local plan.
 
 ## Design principles
 

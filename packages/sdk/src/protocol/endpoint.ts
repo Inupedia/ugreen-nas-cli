@@ -5,9 +5,64 @@
 
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { OpenCLIError } from '../errors.js'
+import { SDK_USER_AGENT } from '../version.js'
 
 export const UGREENLINK_LOOKUP_URL = 'https://api.ugnas.com/api/p2p/v2/ta/nodeInfo/byAlias'
 export const UGREENLINK_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,62})$/i
+/** Official relay names are subdomains of ug.link (for example cn79.ug.link). */
+export const UGREENLINK_RELAY_SUFFIX = '.ug.link'
+
+export function isTrustedUgreenlinkHost(host: string): boolean {
+  const value = host.toLowerCase().replace(/\.$/, '')
+  if (!value.endsWith(UGREENLINK_RELAY_SUFFIX) || value.includes('..')) return false
+  const labels = value.split('.')
+  return labels.length >= 3 && labels.every((label) => /^[a-z0-9-]+$/.test(label) && !label.startsWith('-') && !label.endsWith('-'))
+}
+
+/** Reject loopback, link-local, and private addresses returned for a public relay. */
+export function isUnsafeRelayAddress(address: string): boolean {
+  const ip = address.toLowerCase().replace(/^\[|\]$/g, '')
+  if (ip === '::1' || ip === '::' || ip === '0.0.0.0') return true
+  if (ip.startsWith('127.') || ip.startsWith('0.')) return true
+  if (ip.startsWith('10.') || ip.startsWith('192.168.') || ip.startsWith('169.254.')) return true
+  const rfc1918 = /^172\.(\d+)\./.exec(ip)
+  if (rfc1918) {
+    const second = Number(rfc1918[1])
+    if (second >= 16 && second <= 31) return true
+  }
+  if (ip.startsWith('fe80:') || ip.startsWith('fc') || ip.startsWith('fd')) return true
+  if (ip === '255.255.255.255' || ip.startsWith('224.') || ip.startsWith('ff')) return true
+  return false
+}
+
+type LookupResult = { address?: string } | Array<{ address?: string }>
+
+export async function assertUgreenlinkResolution(
+  host: string,
+  lookupImpl: typeof dnsLookup = dnsLookup,
+): Promise<void> {
+  let result: LookupResult
+  try {
+    result = (await lookupImpl(host)) as LookupResult
+  } catch (error) {
+    throw new OpenCLIError(`UGREENlink host did not resolve: ${host}`, {
+      code: 'ugreenlink_untrusted',
+      cause: error,
+    })
+  }
+  const list = Array.isArray(result) ? result : [result]
+  const addresses = list.map((item) => item?.address).filter((item): item is string => Boolean(item))
+  if (addresses.length === 0) {
+    throw new OpenCLIError(`UGREENlink host did not resolve: ${host}`, { code: 'ugreenlink_untrusted' })
+  }
+  for (const address of addresses) {
+    if (isUnsafeRelayAddress(address)) {
+      throw new OpenCLIError(`UGREENlink host ${host} resolved to a non-public address`, {
+        code: 'ugreenlink_untrusted',
+      })
+    }
+  }
+}
 
 const isIPv4 = (host: string) => /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)
 const isIPv6 = (host: string) => /^\[[0-9a-f:.]+\]$/i.test(host)
@@ -87,6 +142,8 @@ export type ResolveOptions = {
   fetchImpl?: typeof fetch
   lookupImpl?: typeof dnsLookup
   userAgent?: string
+  /** When false, skip DNS checks (tests only). Production resolutions are checked. */
+  verifyResolution?: boolean
 }
 
 export async function resolveUgreenlinkId(alias: string, options: ResolveOptions = {}): Promise<string> {
@@ -108,7 +165,7 @@ export async function resolveUgreenlinkId(alias: string, options: ResolveOptions
         'Content-Type': 'application/json',
         Accept: 'application/json',
         'Accept-Language': 'en',
-        'User-Agent': options.userAgent || 'ugreen-nas-sdk/0.1.0',
+        'User-Agent': options.userAgent || SDK_USER_AGENT,
       },
       body: JSON.stringify({ alias: value }),
       signal: controller.signal,
@@ -138,15 +195,24 @@ export async function resolveUgreenlinkId(alias: string, options: ResolveOptions
         status: response.status,
       })
     }
-    const relay = String(payload.data.relayDomain).trim().toLowerCase()
-    if (!/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/.test(relay)) {
-      throw new OpenCLIError('Unexpected UGREENlink relayDomain', { code: 'ugreenlink_unresolved' })
+    const relay = String(payload.data.relayDomain).trim().toLowerCase().replace(/\.$/, '')
+    if (!relay.endsWith(UGREENLINK_RELAY_SUFFIX) && relay !== 'ug.link') {
+      throw new OpenCLIError('UGREENlink relay is outside the trusted ug.link domain', {
+        code: 'ugreenlink_untrusted',
+      })
     }
     const resolvedAlias = String(payload.data.alias || value).trim().toLowerCase()
-    if (!UGREENLINK_ID_RE.test(resolvedAlias)) {
-      throw new OpenCLIError('Unexpected UGREENlink alias', { code: 'ugreenlink_unresolved' })
+    if (resolvedAlias !== value.toLowerCase() || !UGREENLINK_ID_RE.test(resolvedAlias)) {
+      throw new OpenCLIError('UGREENlink alias does not match the requested id', { code: 'ugreenlink_untrusted' })
     }
-    return 'https://' + resolvedAlias + '.' + relay
+    const host = `${resolvedAlias}.${relay}`
+    if (!isTrustedUgreenlinkHost(host)) {
+      throw new OpenCLIError('UGREENlink host is not a trusted ug.link name', { code: 'ugreenlink_untrusted' })
+    }
+    if (options.verifyResolution !== false) {
+      await assertUgreenlinkResolution(host, options.lookupImpl || dnsLookup)
+    }
+    return 'https://' + host
   } catch (error) {
     if (error instanceof OpenCLIError) throw error
     if ((error as { name?: string })?.name === 'AbortError') {

@@ -13,13 +13,35 @@ import WebSocket from 'ws'
 import type { ProtoCatalog } from '../catalog/types.js'
 import { OpenCLIError } from '../errors.js'
 import { createAgents, type TlsMode, type TlsOptions } from '../tls/agent.js'
+import { SDK_USER_AGENT } from '../version.js'
 import { decodeMessage, encodeMessage, methodSchema } from './protobuf.js'
 import { detectUgreenlinkId, normalizeEndpoint, resolveEndpoint } from './endpoint.js'
-
-const USER_AGENT = 'ugreen-nas-sdk/0.1.0'
 const STREAM_FRAME = { DATA: 0x01, HALF_CLOSE: 0x02, CANCEL: 0x03, STATUS: 0x13 } as const
 const MAX_REDIRECTS = 5
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308])
+
+/** Block HTTPS downgrade before any credential is forwarded. */
+export function assertRedirectPolicy(current: URL, next: URL): void {
+  if (next.protocol !== 'http:' && next.protocol !== 'https:') {
+    throw new OpenCLIError(`Unsupported redirect protocol: ${next.protocol}`, { code: 'bad_redirect' })
+  }
+  if (current.protocol === 'https:' && next.protocol === 'http:') {
+    throw new OpenCLIError('Refusing to follow an HTTPS to HTTP redirect', { code: 'tls_downgrade' })
+  }
+}
+
+/** Drop credentials on a host change, and never attach them to plaintext unless opted in. */
+export function headersForRedirect(
+  current: URL,
+  next: URL,
+  headers: Record<string, string>,
+  allowInsecureHttp: boolean,
+): Record<string, string> {
+  const nextHeaders = { ...headers }
+  if (next.host.toLowerCase() !== current.host.toLowerCase()) delete nextHeaders.Authorization
+  if (next.protocol === 'http:' && nextHeaders.Authorization && !allowInsecureHttp) delete nextHeaders.Authorization
+  return nextHeaders
+}
 
 function decodeStreamStatus(payload: Buffer): { code?: number; message?: string } {
   const catalog: ProtoCatalog = {
@@ -55,6 +77,11 @@ export type OpenCLIClientOptions = {
   fetchImpl?: typeof fetch
   lookupImpl?: typeof dnsLookup
   userAgent?: string
+  /**
+   * Allow Authorization over http://. Default false.
+   * Plaintext is refused so a token is not sent before a protected channel exists.
+   */
+  allowInsecureHttp?: boolean
 }
 
 export type CallOptions = {
@@ -89,6 +116,7 @@ export class OpenCLIClient {
   fetchImpl?: typeof fetch
   lookupImpl?: typeof dnsLookup
   userAgent: string
+  allowInsecureHttp: boolean
   private resolvePromise: Promise<string> | null = null
   private resolved = false
 
@@ -97,7 +125,8 @@ export class OpenCLIClient {
     this.endpoint = this.rawEndpoint
     this.token = String(options.token || '').trim()
     this.timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 15_000
-    this.userAgent = options.userAgent || USER_AGENT
+    this.userAgent = options.userAgent || SDK_USER_AGENT
+    this.allowInsecureHttp = options.allowInsecureHttp === true
     this.fetchImpl = options.fetchImpl
     this.lookupImpl = options.lookupImpl
 
@@ -139,12 +168,23 @@ export class OpenCLIClient {
     return this.resolvePromise
   }
 
+  /** Refuse to attach a bearer token to plaintext HTTP unless explicitly allowed. */
+  assertProtectedTransport(url: URL): void {
+    if (url.protocol === 'http:' && !this.allowInsecureHttp) {
+      throw new OpenCLIError(
+        'Refusing to send the access token over plaintext HTTP. Use HTTPS, or set allowInsecureHttp for a trusted lab only.',
+        { code: 'insecure_transport' },
+      )
+    }
+  }
+
   async call(options: CallOptions): Promise<CallResult> {
     if (!this.configured) throw new OpenCLIError('NAS endpoint or access token is not configured', { code: 'not_configured' })
-    const { inputType, outputType } = methodSchema(options.catalog, options.service, options.method)
-    const body = encodeMessage(options.catalog, inputType, options.request || {})
     const endpoint = await this.ensureEndpoint()
     const url = new URL(endpoint)
+    this.assertProtectedTransport(url)
+    const { inputType, outputType } = methodSchema(options.catalog, options.service, options.method)
+    const body = encodeMessage(options.catalog, inputType, options.request || {})
     const fullMethod = `/${options.service}/${options.method}`.replace(/^\/+/, '')
     const target = new URL(
       `${url.pathname.replace(/\/$/, '')}/ugreen/opencli/v1/${encodeURIComponent(options.socketId)}/${fullMethod}`,
@@ -152,6 +192,7 @@ export class OpenCLIClient {
     )
     target.search = ''
     target.hash = ''
+    this.assertProtectedTransport(target)
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.token}`,
       'Content-Type': 'application/x-protobuf',
@@ -199,12 +240,13 @@ export class OpenCLIClient {
     },
   ): Promise<Record<string, unknown>[]> {
     if (!this.configured) throw new OpenCLIError('NAS endpoint or access token is not configured', { code: 'not_configured' })
+    const endpoint = await this.ensureEndpoint()
+    const url = new URL(endpoint)
+    this.assertProtectedTransport(url)
     const { inputType, outputType } = methodSchema(options.catalog, options.service, options.method)
     const frames = [options.request || {}, ...(options.moreRequests || [])].map((req) =>
       encodeMessage(options.catalog, inputType, req),
     )
-    const endpoint = await this.ensureEndpoint()
-    const url = new URL(endpoint)
     const protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
     const fullMethod = `${options.service}/${options.method}`.replace(/^\/+/, '')
     const wsUrl = `${protocol}//${url.host}${url.pathname.replace(/\/$/, '')}/ugreen/opencli/v1/${encodeURIComponent(options.socketId)}/${fullMethod}`
@@ -322,14 +364,13 @@ export class OpenCLIClient {
               reject(new OpenCLIError(`Invalid redirect: ${location}`, { code: 'bad_redirect' }))
               return
             }
-            if (next.protocol !== 'http:' && next.protocol !== 'https:') {
-              reject(new OpenCLIError(`Unsupported redirect protocol: ${next.protocol}`, { code: 'bad_redirect' }))
+            try {
+              assertRedirectPolicy(url, next)
+            } catch (error) {
+              reject(error)
               return
             }
-            const nextHeaders = { ...headers }
-            if (next.host.toLowerCase() !== url.host.toLowerCase()) {
-              delete nextHeaders.Authorization
-            }
+            const nextHeaders = headersForRedirect(url, next, headers, this.allowInsecureHttp)
             const nextBody = statusCode === 303 ? undefined : body
             if (statusCode === 303) nextHeaders['Content-Length'] = '0'
             resolve(this.request(next, nextHeaders, nextBody, redirects + 1))

@@ -43,9 +43,9 @@ try {
   }
 } finally {
   try {
-    await c.file.remove(file, { forever: true })
+    await c.file.remove(file, { forever: true, confirm: true })
   } catch {}
   try {
-    await c.file.remove(dir, { forever: true })
+    await c.file.remove(dir, { forever: true, confirm: true })
   } catch {}
 }

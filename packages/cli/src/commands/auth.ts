@@ -1,8 +1,18 @@
 import type { Command } from 'commander'
 import { UgreenNasClient } from '@inupedia/ugreen-nas-sdk'
 import { loadConfig, saveConfig } from '../lib/config.js'
+import { keychainSet, promptHidden, readTokenStdin } from '../lib/credentials.js'
 import { isJson, withCommonOptions } from '../lib/opts.js'
 import { printError, printJson } from '../lib/output.js'
+import { CLI_USER_AGENT } from '../lib/version.js'
+
+async function resolveLoginToken(opts: { token?: string; tokenStdin?: boolean }): Promise<string> {
+  if (opts.tokenStdin) return readTokenStdin()
+  if (opts.token) return opts.token
+  const fromEnv = process.env.UGREEN_NAS_TOKEN?.trim()
+  if (fromEnv) return fromEnv
+  return promptHidden('Access token: ')
+}
 
 export function registerAuthCommands(program: Command): void {
   const auth = program.command('auth').description('Authentication and device profiles')
@@ -11,28 +21,47 @@ export function registerAuthCommands(program: Command): void {
     auth.command('login')
       .description('Verify credentials and optionally save a device profile')
       .requiredOption('--endpoint <endpoint>', 'NAS URL, IP, or UGREENlink ID')
-      .requiredOption('--token <token>', 'OpenCLI access token (ugpoa_v1...)')
+      .option('--token <token>', 'Access token. Visible in the process list; prefer stdin, env, or the keychain')
+      .option('--token-stdin', 'Read the access token from stdin', false)
       .option('--id <id>', 'Device profile id', 'default')
       .option('--save', 'Persist endpoint (token only if --save-token)', false)
-      .option('--save-token', 'Also persist token to config (0600). Prefer env vars.', false)
+      .option('--save-token', 'Store the token in the OS keychain, or a 0600 config file if that is unavailable', false)
       .option('--tls <mode>', 'TLS mode: strict | tofu | insecure', 'strict'),
   ).action(async (opts, cmd) => {
     const json = isJson(cmd, program)
     try {
-      const client = new UgreenNasClient({ endpoint: opts.endpoint, token: opts.token, tls: { mode: opts.tls } })
+      if (opts.token) {
+        process.stderr.write('Warning: --token is visible in the process list. Prefer --token-stdin, UGREEN_NAS_TOKEN, or the keychain.\n')
+      }
+      const token = await resolveLoginToken(opts)
+      const client = new UgreenNasClient({
+        endpoint: opts.endpoint,
+        token,
+        tls: { mode: opts.tls },
+        userAgent: CLI_USER_AGENT,
+      })
       const result = await client.ping()
+      let tokenStored: 'keychain' | 'config' | 'none' = 'none'
       if (opts.save) {
         const cfg = loadConfig()
-        cfg.devices[opts.id] = {
+        const device: { id: string; endpoint: string; tlsMode: typeof opts.tls; token?: string } = {
           id: opts.id,
           endpoint: opts.endpoint,
           tlsMode: opts.tls,
-          ...(opts.saveToken ? { token: opts.token } : {}),
         }
+        if (opts.saveToken) {
+          if (keychainSet(opts.id, token)) tokenStored = 'keychain'
+          else {
+            device.token = token
+            tokenStored = 'config'
+            process.stderr.write('Warning: OS credential store is unavailable. Token written to the config file (mode 0600).\n')
+          }
+        }
+        cfg.devices[opts.id] = device
         cfg.defaultDevice = opts.id
         saveConfig(cfg)
       }
-      printJson({ success: true, authenticated: true, endpoint: result.endpoint, identity: result.identity, overview: result.overview, probe: result.probe, saved: Boolean(opts.save) }, json)
+      printJson({ success: true, authenticated: true, endpoint: result.endpoint, identity: result.identity, overview: result.overview, probe: result.probe, saved: Boolean(opts.save), tokenStored }, json)
     } catch (error) { printError(error, json) }
   })
 

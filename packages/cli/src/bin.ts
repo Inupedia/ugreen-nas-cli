@@ -1,5 +1,7 @@
 #!/usr/bin/env node
+import { redactSecrets } from '@inupedia/ugreen-nas-sdk'
 import { Command } from 'commander'
+import { CLI_VERSION } from './lib/version.js'
 import { registerAppCommands } from './commands/app.js'
 import { registerAuthCommands } from './commands/auth.js'
 import { registerCtlCommands } from './commands/ctl.js'
@@ -17,7 +19,7 @@ const program = new Command()
 program
   .name('ugreen-nas')
   .description('Independent UGREEN NAS CLI (OpenCLI native, no official unc runtime)')
-  .version('0.1.0')
+  .version(CLI_VERSION)
   .option('-j, --json', 'JSON output', false)
   .option('-d, --device <id>', 'Device id from config')
 
@@ -34,6 +36,7 @@ registerDownloadCommands(program)
 registerNetworkCommands(program)
 
 program.parseAsync(process.argv).catch((error) => {
-  console.error(error instanceof Error ? error.message : error)
+  const message = error instanceof Error ? error.message : String(error)
+  console.error(redactSecrets(message))
   process.exit(1)
 })

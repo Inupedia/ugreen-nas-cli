@@ -1,8 +1,11 @@
 /**
  * TLS policy for OpenCLI connections.
  *
- * Default is certificate verification enabled (rejectUnauthorized: true).
- * Self-signed LAN devices can use TOFU pinning instead of disabling TLS checks.
+ * strict: CA verification (default). The token is only written after the handshake succeeds.
+ * tofu: fingerprint pin checked inside createConnection, before the socket is handed to HTTP.
+ *       Node does not call checkServerIdentity when rejectUnauthorized is false, so pinning
+ *       cannot live there.
+ * insecure: explicit opt-in that skips verification.
  */
 
 import { createHash } from 'node:crypto'
@@ -11,8 +14,9 @@ import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import http from 'node:http'
 import https from 'node:https'
+import tls from 'node:tls'
 import type { Agent as HttpsAgent } from 'node:https'
-import type { PeerCertificate } from 'node:tls'
+import type { ConnectionOptions, PeerCertificate, TLSSocket } from 'node:tls'
 import { OpenCLIError } from '../errors.js'
 
 export type TlsMode = 'strict' | 'tofu' | 'insecure'
@@ -25,11 +29,18 @@ export type TlsOptions = {
 
 type PinStore = Record<string, { fingerprintSha256: string; firstSeen: string }>
 
-function defaultPinStorePath(): string {
+export function defaultPinStorePath(): string {
   return join(homedir(), '.config', 'ugreen-nas', 'tls-pins.json')
 }
 
-function loadPins(path: string): PinStore {
+export function fingerprintCertificate(cert: PeerCertificate | { raw?: Buffer }): string {
+  if (!cert.raw || cert.raw.length === 0) {
+    throw new OpenCLIError('TLS peer certificate is missing', { code: 'tls_pin_mismatch' })
+  }
+  return createHash('sha256').update(cert.raw).digest('hex')
+}
+
+export function loadPinStore(path: string): PinStore {
   if (!existsSync(path)) return {}
   try {
     return JSON.parse(readFileSync(path, 'utf8')) as PinStore
@@ -43,9 +54,62 @@ function savePins(path: string, store: PinStore): void {
   writeFileSync(path, JSON.stringify(store, null, 2) + '\n', { mode: 0o600 })
 }
 
-function fingerprint(cert: PeerCertificate): string {
-  const raw = cert.raw
-  return createHash('sha256').update(raw).digest('hex')
+/** Accept the first fingerprint for a host; reject any later change. */
+export function evaluatePin(host: string, fingerprintSha256: string, store: PinStore, persist?: (next: PinStore) => void): void {
+  const key = host.toLowerCase()
+  const existing = store[key]
+  if (!existing) {
+    store[key] = { fingerprintSha256, firstSeen: new Date().toISOString() }
+    persist?.(store)
+    return
+  }
+  if (existing.fingerprintSha256 !== fingerprintSha256) {
+    throw new OpenCLIError(
+      `TLS certificate for ${host} changed (TOFU pin mismatch). Remove the pin before trusting a new certificate.`,
+      { code: 'tls_pin_mismatch' },
+    )
+  }
+}
+
+function createTofuAgent(pinPath: string): HttpsAgent {
+  const agent = new https.Agent({
+    keepAlive: true,
+    maxSockets: 8,
+    maxFreeSockets: 4,
+    rejectUnauthorized: false,
+  })
+  agent.createConnection = (options, callback) => {
+    const opts = options as ConnectionOptions
+    const host = String(opts.servername || opts.host || '')
+    let settled = false
+    const finish = (error: Error | null, socket?: TLSSocket) => {
+      if (settled) return
+      settled = true
+      callback?.(error, socket as unknown as Parameters<NonNullable<typeof callback>>[1])
+    }
+    const socket = tls.connect({
+      ...opts,
+      rejectUnauthorized: false,
+      servername: host || undefined,
+    })
+    socket.once('secureConnect', () => {
+      try {
+        const cert = socket.getPeerCertificate()
+        const fp = fingerprintCertificate(cert)
+        const store = loadPinStore(pinPath)
+        evaluatePin(host || 'unknown', fp, store, (next) => savePins(pinPath, next))
+        finish(null, socket)
+      } catch (error) {
+        socket.destroy()
+        finish(error instanceof Error ? error : new Error(String(error)))
+      }
+    })
+    socket.once('error', (error) => {
+      if (!socket.authorized && !settled) finish(error)
+    })
+    return undefined as unknown as ReturnType<HttpsAgent['createConnection']>
+  }
+  return agent
 }
 
 export function createAgents(options: TlsOptions = {}): {
@@ -55,12 +119,11 @@ export function createAgents(options: TlsOptions = {}): {
   mode: TlsMode
 } {
   const mode: TlsMode = options.mode ?? 'strict'
-  const pinPath = options.pinStorePath ?? defaultPinStorePath()
+  const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 8, maxFreeSockets: 4 })
 
   if (mode === 'insecure') {
-    // Explicit opt-in only — not used for compatibility by default.
     return {
-      httpAgent: new http.Agent({ keepAlive: true, maxSockets: 8, maxFreeSockets: 4 }),
+      httpAgent,
       httpsAgent: new https.Agent({
         keepAlive: true,
         maxSockets: 8,
@@ -72,53 +135,24 @@ export function createAgents(options: TlsOptions = {}): {
     }
   }
 
-  if (mode === 'strict') {
+  if (mode === 'tofu') {
     return {
-      httpAgent: new http.Agent({ keepAlive: true, maxSockets: 8, maxFreeSockets: 4 }),
-      httpsAgent: new https.Agent({
-        keepAlive: true,
-        maxSockets: 8,
-        maxFreeSockets: 4,
-        rejectUnauthorized: true,
-      }),
-      rejectUnauthorized: true,
+      httpAgent,
+      httpsAgent: createTofuAgent(options.pinStorePath ?? defaultPinStorePath()),
+      rejectUnauthorized: false,
       mode,
     }
   }
 
-  // TOFU: accept first-seen cert per host, pin fingerprint thereafter.
-  const httpsAgent = new https.Agent({
-    keepAlive: true,
-    maxSockets: 8,
-    maxFreeSockets: 4,
-    rejectUnauthorized: false,
-    checkServerIdentity: (host, cert) => {
-      const fp = fingerprint(cert)
-      const store = loadPins(pinPath)
-      const key = host.toLowerCase()
-      const existing = store[key]
-      if (!existing) {
-        store[key] = { fingerprintSha256: fp, firstSeen: new Date().toISOString() }
-        savePins(pinPath, store)
-        return undefined
-      }
-      if (existing.fingerprintSha256 !== fp) {
-        return Object.assign(
-          new OpenCLIError(
-            `TLS certificate for ${host} changed (TOFU pin mismatch). Remove the pin to trust the new cert.`,
-            { code: 'tls_pin_mismatch' },
-          ),
-          { reason: 'ERR_TLS_PIN_MISMATCH' },
-        ) as Error & { reason?: string }
-      }
-      return undefined
-    },
-  })
-
   return {
-    httpAgent: new http.Agent({ keepAlive: true, maxSockets: 8, maxFreeSockets: 4 }),
-    httpsAgent,
-    rejectUnauthorized: false,
+    httpAgent,
+    httpsAgent: new https.Agent({
+      keepAlive: true,
+      maxSockets: 8,
+      maxFreeSockets: 4,
+      rejectUnauthorized: true,
+    }),
+    rejectUnauthorized: true,
     mode,
   }
 }

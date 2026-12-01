@@ -1,6 +1,6 @@
 import type { Command } from 'commander'
 import { createClient } from '../lib/client.js'
-import { deviceId, isJson, withCommonOptions } from '../lib/opts.js'
+import { deviceId, isJson, mutationFrom, withCommonOptions, withMutationOptions } from '../lib/opts.js'
 import { printError, printJson } from '../lib/output.js'
 
 export function registerFileCommands(program: Command): void {
@@ -58,19 +58,19 @@ export function registerFileCommands(program: Command): void {
     catch (error) { printError(error, json) }
   })
 
-  withCommonOptions(
-    file.command('rm').argument('<path>', 'NAS path').option('--forever', 'Permanent delete', false),
-  ).action(async (path: string, opts: { forever?: boolean }, cmd) => {
+  withMutationOptions(withCommonOptions(
+    file.command('rm').argument('<path>', 'NAS path').option('--forever', 'Permanent delete (R3). Recycle delete is R2', false),
+  )).action(async (path: string, opts: { forever?: boolean; yes?: boolean; dryRun?: boolean }, cmd) => {
     const json = isJson(cmd, program)
-    try { printJson(await createClient(deviceId(program)).file.remove(path, { forever: Boolean(opts.forever) }), json) }
+    try { printJson(await createClient(deviceId(program)).file.remove(path, { forever: Boolean(opts.forever), ...mutationFrom(opts) }), json) }
     catch (error) { printError(error, json) }
   })
 
-  withCommonOptions(
+  withMutationOptions(withCommonOptions(
     file.command('tee').argument('<path>', 'NAS path').argument('<content>', 'UTF-8 content'),
-  ).action(async (path: string, content: string, _o, cmd) => {
+  )).action(async (path: string, content: string, opts: { yes?: boolean; dryRun?: boolean }, cmd) => {
     const json = isJson(cmd, program)
-    try { printJson(await createClient(deviceId(program)).file.writeOrCreate(path, content), json) }
+    try { printJson(await createClient(deviceId(program)).file.writeOrCreate(path, content, mutationFrom(opts)), json) }
     catch (error) { printError(error, json) }
   })
 
@@ -121,9 +121,9 @@ export function registerFileCommands(program: Command): void {
     catch (error) { printError(error, json) }
   })
 
-  withCommonOptions(file.command('mv').argument('<source>', 'Source').argument('<destination>', 'Destination')).action(async (source: string, destination: string, _o, cmd) => {
+  withMutationOptions(withCommonOptions(file.command('mv').argument('<source>', 'Source').argument('<destination>', 'Destination'))).action(async (source: string, destination: string, opts: { yes?: boolean; dryRun?: boolean }, cmd) => {
     const json = isJson(cmd, program)
-    try { printJson(await createClient(deviceId(program)).file.copyOrMove(source, destination, true), json) }
+    try { printJson(await createClient(deviceId(program)).file.copyOrMove(source, destination, true, mutationFrom(opts)), json) }
     catch (error) { printError(error, json) }
   })
 

@@ -1,4 +1,4 @@
-import { redactValue } from '@inupedia/ugreen-nas-sdk'
+import { redactSecrets, redactValue } from '@inupedia/ugreen-nas-sdk'
 
 export function printJson(data: unknown, jsonFlag: boolean): void {
   const safe = redactValue(data)
@@ -11,14 +11,17 @@ export function printJson(data: unknown, jsonFlag: boolean): void {
 
 export function printError(error: unknown, jsonFlag: boolean): never {
   const err = error as { message?: string; code?: string; status?: number; requestId?: string }
-  const payload = {
+  const payload = redactValue({
     success: false,
     error: {
-      message: err?.message || String(error),
+      message: redactSecrets(err?.message || String(error)),
       code: err?.code,
       status: err?.status,
       requestId: err?.requestId,
     },
+  }) as {
+    success: false
+    error: { message: string; code?: string; status?: number; requestId?: string }
   }
   if (jsonFlag) {
     process.stderr.write(JSON.stringify(payload) + '\n')

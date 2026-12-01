@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import type { TlsMode } from '@inupedia/ugreen-nas-sdk'
+import { OpenCLIError, type TlsMode } from '@inupedia/ugreen-nas-sdk'
+import { keychainGet } from './credentials.js'
 
 export type DeviceConfig = {
   id: string
@@ -59,38 +60,84 @@ export type ResolvedCredentials = {
   source: string
 }
 
+function envEndpoint(): string {
+  return process.env.UGREEN_NAS_URL?.trim() || process.env.UGREEN_NAS_UGLINK_ID?.trim() || ''
+}
+
+function sameEndpoint(left: string, right: string): boolean {
+  return left.trim().toLowerCase() === right.trim().toLowerCase()
+}
+
 /**
- * Resolve credentials from env (preferred) then config.
- * Env mapping:
- * - UGREEN_NAS_URL or UGREEN_NAS_UGLINK_ID → endpoint
- * - UGREEN_NAS_TOKEN → token
+ * Resolve the endpoint and token for one request.
+ *
+ * With no `--device`, env (URL or UGREENlink id + token) is an implicit session.
+ * With `--device`, only that profile's endpoint is used. A different env endpoint
+ * is `device_mismatch` and is never followed. The device token (config, then
+ * keychain) wins. An env token fills a missing device token only when the env
+ * endpoint is that device, or `UGREEN_NAS_DEVICE` names it.
  */
 export function resolveCredentials(deviceId?: string): ResolvedCredentials {
   const envToken = process.env.UGREEN_NAS_TOKEN?.trim()
-  const envUrl = process.env.UGREEN_NAS_URL?.trim()
-  const envUglink = process.env.UGREEN_NAS_UGLINK_ID?.trim()
+  const envUrl = envEndpoint()
+  const envDevice = process.env.UGREEN_NAS_DEVICE?.trim()
   const envTls = (process.env.UGREEN_NAS_TLS_MODE as TlsMode | undefined) || 'strict'
+  const cfg = loadConfig()
 
-  if (envToken && (envUrl || envUglink)) {
+  if (deviceId) {
+    const device = cfg.devices[deviceId]
+    if (!device) {
+      throw new OpenCLIError(
+        `Device "${deviceId}" is not in the config. Refusing to use another device or the environment endpoint.`,
+        { code: 'device_not_found' },
+      )
+    }
+    if (envUrl && !sameEndpoint(envUrl, device.endpoint)) {
+      throw new OpenCLIError(
+        `--device ${deviceId} is bound to ${device.endpoint}, but the environment points at a different NAS. Unset UGREEN_NAS_URL / UGREEN_NAS_UGLINK_ID for this command.`,
+        { code: 'device_mismatch' },
+      )
+    }
+    let token = device.token
+    if (!token) token = keychainGet(deviceId)
+    const envBound = Boolean(envUrl) && sameEndpoint(envUrl, device.endpoint)
+    if (!token && envToken && (envBound || envDevice === deviceId)) token = envToken
+    if (!token) {
+      throw new OpenCLIError(
+        `Device "${deviceId}" has no token. Save it to the keychain, the device profile, or set UGREEN_NAS_TOKEN only when it is bound to this device.`,
+        { code: 'device_token_missing' },
+      )
+    }
     return {
-      endpoint: envUrl || envUglink!,
+      endpoint: device.endpoint,
+      token,
+      tlsMode: device.tlsMode || envTls,
+      source: `device:${deviceId}`,
+    }
+  }
+
+  if (envToken && envUrl) {
+    return {
+      endpoint: envUrl,
       token: envToken,
       tlsMode: envTls,
       source: 'env',
     }
   }
 
-  const cfg = loadConfig()
-  const id = deviceId || cfg.defaultDevice || Object.keys(cfg.devices)[0]
+  const id = cfg.defaultDevice || Object.keys(cfg.devices)[0]
   if (!id || !cfg.devices[id]) {
-    throw new Error(
+    throw new OpenCLIError(
       'No credentials. Set UGREEN_NAS_TOKEN + UGREEN_NAS_UGLINK_ID (or UGREEN_NAS_URL), or run: ugreen-nas auth login',
+      { code: 'not_configured' },
     )
   }
   const device = cfg.devices[id]!
-  const token = envToken || device.token
+  const token = device.token || keychainGet(id) || envToken
   if (!token) {
-    throw new Error(`Device "${id}" has no token. Set UGREEN_NAS_TOKEN or re-login.`)
+    throw new OpenCLIError(`Device "${id}" has no token. Set UGREEN_NAS_TOKEN or re-login.`, {
+      code: 'device_token_missing',
+    })
   }
   return {
     endpoint: device.endpoint,

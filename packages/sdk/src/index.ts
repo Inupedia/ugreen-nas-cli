@@ -11,6 +11,8 @@ export { encodeMessage, decodeMessage, methodSchema } from './protocol/protobuf.
 export { loadCatalog, resetCatalogCache } from './catalog/index.js'
 export type { ProtoCatalog, ProtoField, ProtoMessage, ProtoMethod, ProtoService } from './catalog/types.js'
 export { OpenCLIError } from './errors.js'
+export { SDK_VERSION, SDK_USER_AGENT } from './version.js'
+export { requireConfirmation, localPlan, type RiskLevel, type MutationOptions } from './safety.js'
 export { redactSecrets, redactValue } from './util/redact.js'
 export type { TlsMode, TlsOptions } from './tls/agent.js'
 export { createAgents } from './tls/agent.js'

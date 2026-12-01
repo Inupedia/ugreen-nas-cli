@@ -28,4 +28,12 @@ describe('CLI help contract', () => {
     expect(r.status).toBe(0)
     expect(r.stdout).toMatch(/--root/)
   })
+
+  it('shows confirmation flags on file rm', () => {
+    const r = run(['file', 'rm', '--help'])
+    expect(r.status).toBe(0)
+    expect(r.stdout).toMatch(/--yes/)
+    expect(r.stdout).toMatch(/--dry-run/)
+    expect(r.stdout).toMatch(/--forever/)
+  })
 })

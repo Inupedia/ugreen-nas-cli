@@ -29,6 +29,7 @@ describe('mock OpenCLI server', () => {
         endpoint: `http://127.0.0.1:${port}`,
         token: 'ugpoa_v1.test.secret',
         tls: { mode: 'strict' },
+        allowInsecureHttp: true,
       })
       const result = await client.call({
         socketId: 'demo.socket',

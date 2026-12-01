@@ -1,6 +1,6 @@
 import type { Command } from 'commander'
 import { createClient } from '../lib/client.js'
-import { deviceId, isJson, withCommonOptions } from '../lib/opts.js'
+import { deviceId, isJson, mutationFrom, withCommonOptions, withMutationOptions } from '../lib/opts.js'
 import { printError, printJson } from '../lib/output.js'
 
 export function registerDockerCommands(program: Command): void {
@@ -83,10 +83,16 @@ export function registerDockerCommands(program: Command): void {
     catch (error) { printError(error, json) }
   })
 
-  for (const name of ['start', 'stop', 'restart'] as const) {
-    withCommonOptions(docker.command(name).argument('<container>', 'Container id')).action(async (container: string, _o, cmd) => {
+  withCommonOptions(docker.command('start').argument('<container>', 'Container id')).action(async (container: string, _o, cmd) => {
+    const json = isJson(cmd, program)
+    try { printJson(await createClient(deviceId(program)).docker.start(container), json) }
+    catch (error) { printError(error, json) }
+  })
+
+  for (const name of ['stop', 'restart'] as const) {
+    withMutationOptions(withCommonOptions(docker.command(name).argument('<container>', 'Container id'))).action(async (container: string, opts: { yes?: boolean; dryRun?: boolean }, cmd) => {
       const json = isJson(cmd, program)
-      try { printJson(await createClient(deviceId(program)).docker[name](container), json) }
+      try { printJson(await createClient(deviceId(program)).docker[name](container, mutationFrom(opts)), json) }
       catch (error) { printError(error, json) }
     })
   }
@@ -103,15 +109,20 @@ export function registerDockerCommands(program: Command): void {
     catch (error) { printError(error, json) }
   })
 
+  withCommonOptions(docker.command('compose-start').argument('<project>', 'Project')).action(async (project: string, _o, cmd) => {
+    const json = isJson(cmd, program)
+    try { printJson(await createClient(deviceId(program)).docker.composeStart(project), json) }
+    catch (error) { printError(error, json) }
+  })
+
   for (const [cliName, method] of [
-    ['compose-start', 'composeStart'],
     ['compose-stop', 'composeStop'],
     ['compose-restart', 'composeRestart'],
     ['compose-delete', 'composeDelete'],
   ] as const) {
-    withCommonOptions(docker.command(cliName).argument('<project>', 'Project')).action(async (project: string, _o, cmd) => {
+    withMutationOptions(withCommonOptions(docker.command(cliName).argument('<project>', 'Project'))).action(async (project: string, opts: { yes?: boolean; dryRun?: boolean }, cmd) => {
       const json = isJson(cmd, program)
-      try { printJson(await createClient(deviceId(program)).docker[method](project), json) }
+      try { printJson(await createClient(deviceId(program)).docker[method](project, mutationFrom(opts)), json) }
       catch (error) { printError(error, json) }
     })
   }

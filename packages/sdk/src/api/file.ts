@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { basename } from 'node:path'
 import { OpenCLIError } from '../errors.js'
 import { postMultipartProtobuf } from '../protocol/multipart.js'
+import { requireConfirmation, type MutationOptions } from '../safety.js'
 import { decodeMessage, encodeMessage } from '../protocol/protobuf.js'
 import { SOCKET } from '../sockets.js'
 import { ApiBase } from './base.js'
@@ -68,13 +69,15 @@ export class FileApi extends ApiBase {
   }
 
   /**
-   * Overwrite an existing file. Target must already exist (use writeOrCreate).
+   * Overwrite an existing file (R2). Target must already exist (use writeOrCreate).
+   * Requires confirm, or dryRun to send is_dry_run.
    */
   write(
     path: string,
     data: string | Buffer,
-    options: { mode?: 'overwrite' | 'append' | 'patch'; offset?: number } = {},
+    options: { mode?: 'overwrite' | 'append' | 'patch'; offset?: number } & MutationOptions = {},
   ) {
+    if (!options.dryRun) requireConfirmation('R2', options, 'file.write')
     const buf = toBuffer(data)
     const modeMap = {
       overwrite: 'WRITE_FILE_MODE_OVERWRITE',
@@ -86,33 +89,29 @@ export class FileApi extends ApiBase {
       content: toBase64(buf),
       mode: modeMap[options.mode ?? 'overwrite'],
       offset: options.offset ?? 0,
-      is_dry_run: false,
+      is_dry_run: Boolean(options.dryRun),
       total_size: buf.length,
     })
   }
 
-  /** Create if missing, otherwise overwrite (OpenCLI has no WRITE CREATE mode). */
-  async writeOrCreate(path: string, data: string | Buffer) {
+  /**
+   * Create if missing (R1). Overwrite only when confirm is set (R2).
+   * OpenCLI has no WRITE CREATE mode.
+   */
+  async writeOrCreate(path: string, data: string | Buffer, options: MutationOptions = {}) {
     const buf = toBuffer(data)
-    try {
-      return { created: false, result: await this.write(path, buf) }
-    } catch (error) {
-      const code = (error as { code?: string; message?: string }).code || ''
-      const message = (error as { message?: string }).message || ''
-      const missing =
-        code.includes('1302') ||
-        code === 'http_error' ||
-        /not found|不存在|1302/i.test(message)
-      if (!missing) throw error
+    if (options.dryRun) {
+      return { created: false, dryRun: 'server' as const, result: await this.write(path, buf, { ...options, dryRun: true, confirm: true }) }
     }
     try {
       return { created: true, result: await this.createFile(path, buf) }
     } catch (error) {
       const message = (error as { message?: string }).message || ''
-      if (/exist|已存在|1327|409/i.test(message)) {
-        return { created: false, result: await this.write(path, buf) }
-      }
-      throw error
+      const code = (error as { code?: string }).code || ''
+      const exists = /exist|已存在|1327|409/i.test(message) || code === 'grpc_error' && /exist|已存在|1327/i.test(message)
+      if (!exists) throw error
+      requireConfirmation('R2', options, 'file.writeOrCreate')
+      return { created: false, result: await this.write(path, buf, { ...options, confirm: true }) }
     }
   }
 
@@ -128,23 +127,28 @@ export class FileApi extends ApiBase {
     return this.client.call(SOCKET.FILE, FS, 'Rename', { path, new_name: newName, newName })
   }
 
-  copyOrMove(source: string, destination: string, move = false) {
+  copyOrMove(source: string, destination: string, move = false, options: MutationOptions = {}) {
+    if (move && !options.dryRun) requireConfirmation('R2', options, 'file.copyOrMove')
     return this.client.call(SOCKET.FILE, FS, 'CpMovePath', {
       source,
       destination,
       type: move,
+      is_dry_run: Boolean(options.dryRun),
     })
   }
 
   /**
-   * Delete a path. Prefer forever=true when recycle bin is disabled on the share.
+   * Delete a path. Recycle is R2; forever is R3. Both require confirm.
+   * dryRun uses the server is_dry_run flag (a real server preview, not a local plan).
    */
-  remove(path: string, options: { forever?: boolean } = {}) {
+  remove(path: string, options: { forever?: boolean } & MutationOptions = {}) {
+    const level = options.forever ? 'R3' : 'R2'
+    if (!options.dryRun) requireConfirmation(level, options, 'file.remove')
     return this.client.call(SOCKET.FILE, FS, 'DelPath', {
       path,
       forever: options.forever ?? false,
-      is_dry_run: false,
-    })
+      is_dry_run: Boolean(options.dryRun),
+    }).then((result) => (options.dryRun ? { dryRun: 'server' as const, risk: level, result } : result))
   }
 
   getQuota(path?: string) {
@@ -298,6 +302,7 @@ export class FileApi extends ApiBase {
     const metadata = encodeMessage(catalog, 'ugidl.openapi.upload.UploadMetadata', metadataFields)
     const endpoint = await transport.ensureEndpoint()
     const url = new URL(endpoint)
+    transport.assertProtectedTransport(url)
     const target = new URL(
       `${url.pathname.replace(/\/$/, '')}/ugreen/opencli/v1/${encodeURIComponent(SOCKET.FILE)}/filemgr.Filemgr/UploadFile`,
       url,

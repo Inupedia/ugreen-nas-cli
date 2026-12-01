@@ -1,6 +1,6 @@
 import type { Command } from 'commander'
 import { createClient } from '../lib/client.js'
-import { deviceId, isJson, withCommonOptions } from '../lib/opts.js'
+import { deviceId, isJson, mutationFrom, withCommonOptions, withMutationOptions } from '../lib/opts.js'
 import { printError, printJson } from '../lib/output.js'
 
 export function registerAppCommands(program: Command): void {
@@ -55,10 +55,10 @@ export function registerAppCommands(program: Command): void {
     }
   })
 
-  withCommonOptions(app.command('stop').argument('<appId>', 'App id')).action(async (appId: string, _o, cmd) => {
+  withMutationOptions(withCommonOptions(app.command('stop').argument('<appId>', 'App id'))).action(async (appId: string, opts: { yes?: boolean; dryRun?: boolean }, cmd) => {
     const json = isJson(cmd, program)
     try {
-      printJson(await createClient(deviceId(program)).app.stop(appId), json)
+      printJson(await createClient(deviceId(program)).app.stop(appId, mutationFrom(opts)), json)
     } catch (error) {
       printError(error, json)
     }
@@ -93,10 +93,10 @@ export function registerAppCommands(program: Command): void {
     }
   })
 
-  withCommonOptions(app.command('uninstall').argument('<appId>', 'App id')).action(async (appId: string, _o, cmd) => {
+  withMutationOptions(withCommonOptions(app.command('uninstall').argument('<appId>', 'App id'))).action(async (appId: string, opts: { yes?: boolean; dryRun?: boolean }, cmd) => {
     const json = isJson(cmd, program)
     try {
-      const frames = await createClient(deviceId(program)).app.uninstallStream({ app_id: appId })
+      const frames = await createClient(deviceId(program)).app.uninstallStream({ app_id: appId, ...mutationFrom(opts) })
       printJson({ success: true, frames }, json)
     } catch (error) {
       printError(error, json)

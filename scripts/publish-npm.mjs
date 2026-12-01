@@ -1,0 +1,63 @@
+#!/usr/bin/env node
+/**
+ * Publish SDK, then CLI. A 409 for the same version is treated as already published
+ * so a failed run can be retried safely. Does nothing when DRY_RUN=1.
+ *
+ * Auth: NPM_TOKEN (npm Trusted Publishing / OIDC can replace this later).
+ */
+import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const dryRun = process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true'
+const token = process.env.NPM_TOKEN || process.env.NODE_AUTH_TOKEN || ''
+
+function readVersion(rel) {
+  return JSON.parse(readFileSync(join(root, rel), 'utf8'))
+}
+
+function npmView(name, version) {
+  const result = spawnSync('npm', ['view', `${name}@${version}`, 'version', '--json'], {
+    encoding: 'utf8',
+    env: { ...process.env, npm_config_registry: 'https://registry.npmjs.org' },
+  })
+  return result.status === 0 && result.stdout.includes(version)
+}
+
+function publish(rel) {
+  const pkg = readVersion(rel)
+  const args = ['publish', '--access', 'public', '--no-git-checks']
+  if (dryRun) args.push('--dry-run')
+  const result = spawnSync('pnpm', args, {
+    cwd: join(root, rel.replace(/\/package\.json$/, '')),
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      npm_config_registry: 'https://registry.npmjs.org',
+      NODE_AUTH_TOKEN: token,
+      NPM_TOKEN: token,
+    },
+  })
+  const output = `${result.stdout || ''}\n${result.stderr || ''}`
+  if (result.status === 0) {
+    console.log(`${dryRun ? 'dry-run' : 'published'} ${pkg.name}@${pkg.version}`)
+    return
+  }
+  const already = /EPUBLISHCONFLICT|previously published|cannot publish over/i.test(output)
+  if (!dryRun && already && npmView(pkg.name, pkg.version)) {
+    console.log(`${pkg.name}@${pkg.version} is already on npm; continuing`)
+    return
+  }
+  console.error(output)
+  process.exit(result.status || 1)
+}
+
+if (!dryRun && !token) {
+  console.error('NPM_TOKEN is required to publish')
+  process.exit(1)
+}
+
+publish('packages/sdk/package.json')
+publish('packages/cli/package.json')

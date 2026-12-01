@@ -1,4 +1,5 @@
 import { SOCKET } from '../sockets.js'
+import { localPlan, requireConfirmation, type MutationOptions } from '../safety.js'
 import { ApiBase } from './base.js'
 
 const SVC = 'app.App'
@@ -27,7 +28,9 @@ export class AppApi extends ApiBase {
     return this.client.call(SOCKET.APP, SVC, 'Start', { app_id: appId })
   }
 
-  stop(appId: string) {
+  stop(appId: string, options: MutationOptions = {}) {
+    if (options.dryRun) return Promise.resolve(localPlan('app.stop', { appId }))
+    requireConfirmation('R2', options, 'app.stop')
     return this.client.call(SOCKET.APP, SVC, 'Stop', { app_id: appId })
   }
 
@@ -39,7 +42,10 @@ export class AppApi extends ApiBase {
     return this.client.callStream(SOCKET.APP, SVC, 'UpdateStream', request, timeoutMs)
   }
 
-  uninstallStream(request: Record<string, unknown>, timeoutMs?: number) {
-    return this.client.callStream(SOCKET.APP, SVC, 'UninstallStream', request, timeoutMs)
+  uninstallStream(request: Record<string, unknown> & MutationOptions, timeoutMs?: number) {
+    if (request.dryRun) return Promise.resolve([localPlan('app.uninstall', { appId: request.app_id })])
+    requireConfirmation('R3', request, 'app.uninstall')
+    const { confirm: _confirm, dryRun: _dryRun, ...rest } = request
+    return this.client.callStream(SOCKET.APP, SVC, 'UninstallStream', rest, timeoutMs)
   }
 }

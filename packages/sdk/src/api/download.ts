@@ -1,4 +1,5 @@
 import { SOCKET } from '../sockets.js'
+import { localPlan, requireConfirmation, type MutationOptions } from '../safety.js'
 import { ApiBase } from './base.js'
 
 const SVC = 'download.DownloadService'
@@ -29,7 +30,9 @@ export class DownloadApi extends ApiBase {
     return this.client.call(SOCKET.DOWNLOAD, SVC, 'ForceStartFailedDownloadTask', { ids })
   }
 
-  remove(ids: string[]) {
+  remove(ids: string[], options: MutationOptions = {}) {
+    if (options.dryRun) return Promise.resolve(localPlan('download.remove', { ids }))
+    requireConfirmation('R3', options, 'download.remove')
     return this.client.call(SOCKET.DOWNLOAD, SVC, 'RemoveDownloadTask', { ids })
   }
 }

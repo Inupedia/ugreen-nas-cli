@@ -1,4 +1,5 @@
 import { SOCKET } from '../sockets.js'
+import { localPlan, requireConfirmation, type MutationOptions } from '../safety.js'
 import { ApiBase } from './base.js'
 
 const SVC = 'docker.Docker'
@@ -16,11 +17,15 @@ export class DockerApi extends ApiBase {
     return this.client.call(SOCKET.DOCKER, SVC, 'StartContainer', { id: containerId })
   }
 
-  stop(containerId: string) {
+  stop(containerId: string, options: MutationOptions = {}) {
+    if (options.dryRun) return Promise.resolve(localPlan('docker.stop', { id: containerId }))
+    requireConfirmation('R2', options, 'docker.stop')
     return this.client.call(SOCKET.DOCKER, SVC, 'StopContainer', { id: containerId })
   }
 
-  restart(containerId: string) {
+  restart(containerId: string, options: MutationOptions = {}) {
+    if (options.dryRun) return Promise.resolve(localPlan('docker.restart', { id: containerId }))
+    requireConfirmation('R2', options, 'docker.restart')
     return this.client.call(SOCKET.DOCKER, SVC, 'RestartContainer', { id: containerId })
   }
 
@@ -36,15 +41,21 @@ export class DockerApi extends ApiBase {
     return this.client.call(SOCKET.DOCKER, SVC, 'StartComposeProject', { name: project, project })
   }
 
-  composeStop(project: string) {
+  composeStop(project: string, options: MutationOptions = {}) {
+    if (options.dryRun) return Promise.resolve(localPlan('docker.composeStop', { project }))
+    requireConfirmation('R2', options, 'docker.composeStop')
     return this.client.call(SOCKET.DOCKER, SVC, 'StopComposeProject', { name: project, project })
   }
 
-  composeRestart(project: string) {
+  composeRestart(project: string, options: MutationOptions = {}) {
+    if (options.dryRun) return Promise.resolve(localPlan('docker.composeRestart', { project }))
+    requireConfirmation('R2', options, 'docker.composeRestart')
     return this.client.call(SOCKET.DOCKER, SVC, 'RestartComposeProject', { name: project, project })
   }
 
-  composeDelete(project: string) {
+  composeDelete(project: string, options: MutationOptions = {}) {
+    if (options.dryRun) return Promise.resolve(localPlan('docker.composeDelete', { project }))
+    requireConfirmation('R3', options, 'docker.composeDelete')
     return this.client.call(SOCKET.DOCKER, SVC, 'DeleteComposeProject', { name: project, project })
   }
 

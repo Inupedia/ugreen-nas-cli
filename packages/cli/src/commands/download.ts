@@ -1,6 +1,6 @@
 import type { Command } from 'commander'
 import { createClient } from '../lib/client.js'
-import { deviceId, isJson, withCommonOptions } from '../lib/opts.js'
+import { deviceId, isJson, mutationFrom, withCommonOptions, withMutationOptions } from '../lib/opts.js'
 import { printError, printJson } from '../lib/output.js'
 
 export function registerDownloadCommands(program: Command): void {
@@ -39,7 +39,6 @@ export function registerDownloadCommands(program: Command): void {
     ['pause', 'pause'],
     ['resume', 'resume'],
     ['retry', 'retry'],
-    ['rm', 'remove'],
   ] as const) {
     withCommonOptions(download.command(name).argument('<taskId>', 'Task id')).action(async (taskId: string, _o, cmd) => {
       const json = isJson(cmd, program)
@@ -50,4 +49,13 @@ export function registerDownloadCommands(program: Command): void {
       }
     })
   }
+
+  withMutationOptions(withCommonOptions(download.command('rm').argument('<taskId>', 'Task id'))).action(async (taskId: string, opts: { yes?: boolean; dryRun?: boolean }, cmd) => {
+    const json = isJson(cmd, program)
+    try {
+      printJson(await createClient(deviceId(program)).download.remove([taskId], mutationFrom(opts)), json)
+    } catch (error) {
+      printError(error, json)
+    }
+  })
 }

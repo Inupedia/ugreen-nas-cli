@@ -46,7 +46,7 @@ describe.skipIf(!hasLive)('live stream + isolated write', () => {
   afterAll(async () => {
     for (const path of createdPaths.reverse()) {
       try {
-        await client.file.remove(path, { forever: true })
+        await client.file.remove(path, { forever: true, confirm: true })
       } catch {
         /* best-effort cleanup */
       }
@@ -100,7 +100,7 @@ describe.skipIf(!hasLive)('live stream + isolated write', () => {
     for (const kid of kids) {
       if (kid.name?.startsWith('ugreen-nas-sdk-test-') && kid.path) {
         try {
-          await client.file.remove(kid.path, { forever: true })
+          await client.file.remove(kid.path, { forever: true, confirm: true })
         } catch {
           /* ignore */
         }
@@ -121,9 +121,9 @@ describe.skipIf(!hasLive)('live stream + isolated write', () => {
     const bytes = await client.file.readBytes(file)
     expect(bytes.toString('utf8')).toBe(payload)
 
-    await client.file.remove(file, { forever: true })
+    await client.file.remove(file, { forever: true, confirm: true })
     createdPaths.pop()
-    await client.file.remove(dir, { forever: true })
+    await client.file.remove(dir, { forever: true, confirm: true })
     createdPaths.pop()
   })
 
@@ -151,9 +151,9 @@ describe.skipIf(!hasLive)('live stream + isolated write', () => {
     createdPaths.push(file)
     const bytes = await client.file.readBytes(file)
     expect(bytes.equals(payload)).toBe(true)
-    await client.file.remove(file, { forever: true })
+    await client.file.remove(file, { forever: true, confirm: true })
     createdPaths.pop()
-    await client.file.remove(dir, { forever: true })
+    await client.file.remove(dir, { forever: true, confirm: true })
     createdPaths.pop()
   })
 })
