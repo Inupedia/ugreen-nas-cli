@@ -37,14 +37,12 @@ jobs:
               echo "public $name@0.2.0"
               continue
             fi
-            npm access public "$name" || true
+            npm access set status=public "$name" || true
             if public_view "$name"; then
               echo "made public $name@0.2.0"
               continue
             fi
-            echo "$name@0.2.0 is missing; publishing from the v0.2.0 tag"
-            dir=packages/sdk
-            if [ "$name" = "@inupedia/ugreen-nas-cli" ]; then dir=packages/cli; fi
-            pnpm publish --filter "$name" --access public --no-git-checks
+            echo "$name@0.2.0 is staged or private; setting public access"
+            npm access set status=public "$name"
             public_view "$name"
           done

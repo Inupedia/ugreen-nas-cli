@@ -34,7 +34,9 @@ function ensurePublic(name, version) {
     NODE_AUTH_TOKEN: token,
     NPM_TOKEN: token,
   }
-  spawnSync('npm', ['access', 'public', name], { encoding: 'utf8', env: authEnv })
+  const access = spawnSync('npm', ['access', 'set', `status=public`, name], { encoding: 'utf8', env: authEnv })
+  if (access.stdout) console.log(access.stdout)
+  if (access.stderr) console.log(access.stderr)
   const view = spawnSync('npm', ['view', `${name}@${version}`, 'version'], {
     encoding: 'utf8',
     env: { ...process.env, NODE_AUTH_TOKEN: '', NPM_TOKEN: '', npm_config_registry: 'https://registry.npmjs.org' },
