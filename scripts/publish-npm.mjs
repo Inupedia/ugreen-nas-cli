@@ -27,6 +27,26 @@ function npmView(name, version) {
   return result.status === 0 && result.stdout.includes(version)
 }
 
+function ensurePublic(name, version) {
+  const authEnv = {
+    ...process.env,
+    npm_config_registry: 'https://registry.npmjs.org',
+    NODE_AUTH_TOKEN: token,
+    NPM_TOKEN: token,
+  }
+  spawnSync('npm', ['access', 'public', name], { encoding: 'utf8', env: authEnv })
+  const view = spawnSync('npm', ['view', `${name}@${version}`, 'version'], {
+    encoding: 'utf8',
+    env: { ...process.env, NODE_AUTH_TOKEN: '', NPM_TOKEN: '', npm_config_registry: 'https://registry.npmjs.org' },
+  })
+  if (view.status !== 0 || !view.stdout.includes(version)) {
+    console.error(view.stdout)
+    console.error(view.stderr)
+    console.error(`${name}@${version} is not publicly visible on registry.npmjs.org`)
+    process.exit(1)
+  }
+}
+
 function publish(rel) {
   const pkg = readVersion(rel)
   const args = ['publish', '--access', 'public', '--no-git-checks']
@@ -42,7 +62,9 @@ function publish(rel) {
     },
   })
   const output = `${result.stdout || ''}\n${result.stderr || ''}`
+  console.log(output)
   if (result.status === 0) {
+    if (!dryRun) ensurePublic(pkg.name, pkg.version)
     console.log(`${dryRun ? 'dry-run' : 'published'} ${pkg.name}@${pkg.version}`)
     return
   }
