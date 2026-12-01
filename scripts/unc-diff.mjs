@@ -40,6 +40,16 @@ function unc(args) {
   }
 }
 
+function findField(value, name, depth = 0) {
+  if (!value || typeof value !== 'object' || depth > 5) return undefined
+  if (Object.prototype.hasOwnProperty.call(value, name) && value[name] != null && value[name] !== '') return value[name]
+  for (const child of Object.values(value)) {
+    const found = findField(child, name, depth + 1)
+    if (found !== undefined) return found
+  }
+  return undefined
+}
+
 function parseJson(text) {
   const i = text.indexOf('{')
   if (i < 0) return null
@@ -69,32 +79,48 @@ try {
       name: 'os_identity',
       uncArgs: ['ctl', 'os', 'identity', '--format=json', '--timeout=20'],
       sdk: () => client.ctl.osIdentity(),
-      compare: (u, s) => ({
-        uncSuccess: Boolean(u?.success),
-        sdkHasModel: Boolean(s?.model),
-        sdkHasVersion: Boolean(s?.system_version),
-        aligned: Boolean(u?.success && s?.model && s?.system_version),
-      }),
+      compare: (u, s) => {
+        const uncModel = findField(u, 'model')
+        const uncVersion = findField(u, 'system_version')
+        const modelEqual = uncModel != null && s?.model != null && String(uncModel) === String(s.model)
+        const versionEqual = uncVersion != null && s?.system_version != null && String(uncVersion) === String(s.system_version)
+        return {
+          uncSuccess: Boolean(u?.success),
+          modelEqual,
+          versionEqual,
+          aligned: Boolean(modelEqual && versionEqual),
+        }
+      },
     },
     {
       name: 'storage_volumes',
       uncArgs: ['storage', 'volume', 'ls', '--format=json', '--timeout=20'],
       sdk: () => client.storage.volumes(),
-      compare: (u, s) => ({
-        uncSuccess: Boolean(u?.success),
-        sdkHasVolumes: Array.isArray(s?.volumes) || Boolean(s?.volumes),
-        aligned: Boolean(u?.success && s),
-      }),
+      compare: (u, s) => {
+        const uncVolumes = findField(u, 'volumes')
+        const sdkVolumes = s?.volumes
+        const bothArrays = Array.isArray(uncVolumes) && Array.isArray(sdkVolumes)
+        return {
+          uncSuccess: Boolean(u?.success),
+          uncCount: bothArrays ? uncVolumes.length : undefined,
+          sdkCount: Array.isArray(sdkVolumes) ? sdkVolumes.length : undefined,
+          aligned: bothArrays ? uncVolumes.length === sdkVolumes.length : false,
+        }
+      },
     },
     {
       name: 'task_overview',
       uncArgs: ['taskmgr', 'overview', '--format=json', '--timeout=20'],
       sdk: () => client.task.overview(),
-      compare: (u, s) => ({
-        uncSuccess: Boolean(u?.success),
-        sdkKeys: Object.keys(s || {}).slice(0, 6),
-        aligned: Boolean(u?.success && s),
-      }),
+      compare: (u, s) => {
+        const uncCpu = findField(u, 'cpu_used_percent')
+        const sdkCpu = s?.cpu_used_percent
+        return {
+          uncSuccess: Boolean(u?.success),
+          cpuShape: typeof uncCpu === 'number' && typeof sdkCpu === 'number',
+          aligned: typeof uncCpu === 'number' && typeof sdkCpu === 'number',
+        }
+      },
     },
     {
       name: 'docker_ps',

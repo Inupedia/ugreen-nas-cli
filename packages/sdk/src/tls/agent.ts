@@ -42,10 +42,27 @@ export function fingerprintCertificate(cert: PeerCertificate | { raw?: Buffer })
 
 export function loadPinStore(path: string): PinStore {
   if (!existsSync(path)) return {}
+  let raw: string
   try {
-    return JSON.parse(readFileSync(path, 'utf8')) as PinStore
-  } catch {
-    return {}
+    raw = readFileSync(path, 'utf8')
+  } catch (error) {
+    throw new OpenCLIError(`Cannot read the TLS pin store at ${path}. Refusing to trust a new certificate.`, {
+      code: 'tls_pin_unreadable',
+      cause: error,
+    })
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('pin store is not an object')
+    }
+    return parsed as PinStore
+  } catch (error) {
+    if (error instanceof OpenCLIError) throw error
+    throw new OpenCLIError(
+      `TLS pin store at ${path} is damaged. Refusing to trust a new certificate. Repair the file or delete it explicitly.`,
+      { code: 'tls_pin_corrupt', cause: error },
+    )
   }
 }
 

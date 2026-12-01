@@ -11,7 +11,7 @@ Independent open-source **UGREEN NAS SDK** and **CLI**, implementing the UGOS Pr
 
 ## Status
 
-`0.1.1` — OpenCLI transport (unary + streaming), UGREENlink, TLS-strict by default, domain APIs, and CLI are usable on real NAS **without** official `unc`.
+`0.2.0` — OpenCLI transport, UGREENlink, TLS-strict by default, confirmation for destructive calls, and a catalog-indexed `client.rpc`. Usable on a real NAS **without** official `unc`.
 
 Verified live: OS identity, storage, task overview, apps, docker, shared file list, search stream, isolated home-dir write/delete, and unc differential smoke. MCP catalog parity: **88/88 mapped** (SDK+CLI). That count is a command mapping, not a full compatibility proof. See [coverage matrix](./docs/reports/coverage-matrix.md) and [roadmap](./docs/roadmap.md).
 

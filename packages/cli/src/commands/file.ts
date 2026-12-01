@@ -115,9 +115,9 @@ export function registerFileCommands(program: Command): void {
     catch (error) { printError(error, json) }
   })
 
-  withCommonOptions(file.command('cp').argument('<source>', 'Source').argument('<destination>', 'Destination')).action(async (source: string, destination: string, _o, cmd) => {
+  withMutationOptions(withCommonOptions(file.command('cp').argument('<source>', 'Source').argument('<destination>', 'Destination'))).action(async (source: string, destination: string, opts: { yes?: boolean; dryRun?: boolean }, cmd) => {
     const json = isJson(cmd, program)
-    try { printJson(await createClient(deviceId(program)).file.copyOrMove(source, destination, false), json) }
+    try { printJson(await createClient(deviceId(program)).file.copyOrMove(source, destination, false, mutationFrom(opts)), json) }
     catch (error) { printError(error, json) }
   })
 
@@ -139,9 +139,9 @@ export function registerFileCommands(program: Command): void {
     catch (error) { printError(error, json) }
   })
 
-  withCommonOptions(file.command('quota-set').argument('<path>', 'NAS path').argument('<quotaMb>', 'Quota MB')).action(async (path: string, quotaMb: string, _o, cmd) => {
+  withMutationOptions(withCommonOptions(file.command('quota-set').argument('<path>', 'NAS path').argument('<quotaMb>', 'Quota MB'))).action(async (path: string, quotaMb: string, opts: { yes?: boolean; dryRun?: boolean }, cmd) => {
     const json = isJson(cmd, program)
-    try { printJson(await createClient(deviceId(program)).file.setQuota(path, Number(quotaMb)), json) }
+    try { printJson(await createClient(deviceId(program)).file.setQuota(path, Number(quotaMb), mutationFrom(opts)), json) }
     catch (error) { printError(error, json) }
   })
 
@@ -163,9 +163,9 @@ export function registerFileCommands(program: Command): void {
     catch (error) { printError(error, json) }
   })
 
-  withCommonOptions(file.command('tag-delete').argument('<tagId>', 'Tag id')).action(async (tagId: string, _o, cmd) => {
+  withMutationOptions(withCommonOptions(file.command('tag-delete').argument('<tagId>', 'Tag id'))).action(async (tagId: string, opts: { yes?: boolean; dryRun?: boolean }, cmd) => {
     const json = isJson(cmd, program)
-    try { printJson(await createClient(deviceId(program)).file.deleteTag(tagId), json) }
+    try { printJson(await createClient(deviceId(program)).file.deleteTag(tagId, mutationFrom(opts)), json) }
     catch (error) { printError(error, json) }
   })
 
@@ -187,27 +187,28 @@ export function registerFileCommands(program: Command): void {
     catch (error) { printError(error, json) }
   })
 
-  withCommonOptions(file.command('tag-file-delete').argument('<path>', 'NAS path').argument('<tagId>', 'Tag id')).action(async (path: string, tagId: string, _o, cmd) => {
+  withMutationOptions(withCommonOptions(file.command('tag-file-delete').argument('<path>', 'NAS path').argument('<tagId>', 'Tag id'))).action(async (path: string, tagId: string, opts: { yes?: boolean; dryRun?: boolean }, cmd) => {
     const json = isJson(cmd, program)
-    try { printJson(await createClient(deviceId(program)).file.deleteFileTag(path, tagId), json) }
+    try { printJson(await createClient(deviceId(program)).file.deleteFileTag(path, tagId, mutationFrom(opts)), json) }
     catch (error) { printError(error, json) }
   })
 
 
-  withCommonOptions(
-    file
-      .command('upload')
-      .argument('<local>', 'Local file path')
-      .argument('<remote>', 'Remote NAS path')
-      .option('--on-conflict <mode>', 'rename|skip|replace', 'rename'),
-  ).action(async (local: string, remote: string, opts: { onConflict?: string }, cmd) => {
+  withMutationOptions(
+    withCommonOptions(
+      file
+        .command('upload')
+        .argument('<local>', 'Local file path')
+        .argument('<remote>', 'Remote NAS path')
+        .option('--on-conflict <mode>', 'rename|skip|replace', 'rename'),
+    ),
+  ).action(async (local: string, remote: string, opts: { onConflict?: string; yes?: boolean; dryRun?: boolean }, cmd) => {
     const json = isJson(cmd, program)
     try {
-      const { readFileSync } = await import('node:fs')
-      const data = readFileSync(local)
       printJson(
-        await createClient(deviceId(program)).file.upload(remote, data, {
+        await createClient(deviceId(program)).file.uploadFrom(remote, local, {
           onConflict: (opts.onConflict as 'rename' | 'skip' | 'replace') || 'rename',
+          ...mutationFrom(opts),
         }),
         json,
       )

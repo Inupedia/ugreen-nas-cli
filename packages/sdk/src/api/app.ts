@@ -34,12 +34,18 @@ export class AppApi extends ApiBase {
     return this.client.call(SOCKET.APP, SVC, 'Stop', { app_id: appId })
   }
 
-  installStream(request: Record<string, unknown>, timeoutMs?: number) {
-    return this.client.callStream(SOCKET.APP, SVC, 'InstallStream', request, timeoutMs)
+  installStream(request: Record<string, unknown> & MutationOptions, timeoutMs?: number) {
+    if (request.dryRun) return Promise.resolve([localPlan('app.install', { appId: request.app_id })])
+    requireConfirmation('R2', request, 'app.install')
+    const { confirm: _confirm, dryRun: _dryRun, ...rest } = request
+    return this.client.callStream(SOCKET.APP, SVC, 'InstallStream', rest, timeoutMs)
   }
 
-  updateStream(request: Record<string, unknown>, timeoutMs?: number) {
-    return this.client.callStream(SOCKET.APP, SVC, 'UpdateStream', request, timeoutMs)
+  updateStream(request: Record<string, unknown> & MutationOptions, timeoutMs?: number) {
+    if (request.dryRun) return Promise.resolve([localPlan('app.update', { appId: request.app_id })])
+    requireConfirmation('R2', request, 'app.update')
+    const { confirm: _confirm, dryRun: _dryRun, ...rest } = request
+    return this.client.callStream(SOCKET.APP, SVC, 'UpdateStream', rest, timeoutMs)
   }
 
   uninstallStream(request: Record<string, unknown> & MutationOptions, timeoutMs?: number) {

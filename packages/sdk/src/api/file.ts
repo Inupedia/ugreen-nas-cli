@@ -1,8 +1,13 @@
 import { createHash } from 'node:crypto'
+import { createReadStream, createWriteStream } from 'node:fs'
+import { stat } from 'node:fs/promises'
 import { basename } from 'node:path'
+import { once } from 'node:events'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { OpenCLIError } from '../errors.js'
-import { postMultipartProtobuf } from '../protocol/multipart.js'
-import { requireConfirmation, type MutationOptions } from '../safety.js'
+import { postMultipartProtobuf, postMultipartStream, streamMultipartFile } from '../protocol/multipart.js'
+import { asServerDryRun, requireConfirmation, type MutationOptions } from '../safety.js'
 import { decodeMessage, encodeMessage } from '../protocol/protobuf.js'
 import { SOCKET } from '../sockets.js'
 import { ApiBase } from './base.js'
@@ -42,18 +47,67 @@ export class FileApi extends ApiBase {
     })
   }
 
-  /** Read entire file (bounded) as Buffer. */
+  /**
+   * Read a whole file into memory. Throws `payload_too_large` when the file continues past `maxBytes`
+   * instead of returning a truncated buffer.
+   */
   async readBytes(path: string, maxBytes = 8 * 1024 * 1024): Promise<Buffer> {
     const chunks: Buffer[] = []
-    let offset = 0
-    for (;;) {
-      const chunk = await this.read(path, { offset, length: Math.min(1_048_576, maxBytes - offset) })
-      const data = chunk.data ? Buffer.from(String(chunk.data), 'base64') : Buffer.alloc(0)
-      chunks.push(data)
-      offset += data.length
-      if (chunk.eof || data.length === 0 || offset >= maxBytes) break
+    let total = 0
+    for await (const chunk of this.downloadStream(path, { length: Math.min(1_048_576, maxBytes) })) {
+      if (total + chunk.length > maxBytes) {
+        throw new OpenCLIError(`File is larger than the ${maxBytes} byte readBytes limit. Use downloadTo or downloadStream.`, {
+          code: 'payload_too_large',
+        })
+      }
+      chunks.push(chunk)
+      total += chunk.length
     }
     return Buffer.concat(chunks)
+  }
+
+  /** Page a file in bounded chunks. Each yielded buffer is one read, not the whole file. */
+  async *downloadStream(
+    path: string,
+    options: { length?: number; signal?: AbortSignal; onProgress?: (progress: { transferred: number }) => void } = {},
+  ): AsyncGenerator<Buffer> {
+    const length = Math.min(Math.max(options.length ?? 1_048_576, 1), 1_048_576)
+    let offset = 0
+    for (;;) {
+      if (options.signal?.aborted) throw new OpenCLIError('The download was aborted', { code: 'aborted' })
+      const chunk = await this.read(path, { offset, length })
+      const data = chunk.data ? Buffer.from(String(chunk.data), 'base64') : Buffer.alloc(0)
+      if (data.length > 0) {
+        yield data
+        offset += data.length
+        options.onProgress?.({ transferred: offset })
+      }
+      if (chunk.eof || data.length === 0) return
+    }
+  }
+
+  /** Write a remote file to a local path without holding the whole file in memory. */
+  async downloadTo(
+    remotePath: string,
+    localPath: string,
+    options: { signal?: AbortSignal; onProgress?: (progress: { transferred: number }) => void } = {},
+  ): Promise<{ bytes: number; path: string }> {
+    const output = createWriteStream(localPath)
+    let bytes = 0
+    try {
+      for await (const chunk of this.downloadStream(remotePath, options)) {
+        if (!output.write(chunk)) await once(output, 'drain')
+        bytes += chunk.length
+      }
+    } catch (error) {
+      output.destroy()
+      throw error
+    }
+    await new Promise<void>((resolve, reject) => {
+      output.end(() => resolve())
+      output.once('error', reject)
+    })
+    return { bytes, path: localPath }
   }
 
   createFile(path: string, content: string | Buffer = Buffer.alloc(0), options: Record<string, unknown> = {}) {
@@ -123,18 +177,27 @@ export class FileApi extends ApiBase {
     })
   }
 
-  rename(path: string, newName: string) {
-    return this.client.call(SOCKET.FILE, FS, 'Rename', { path, new_name: newName, newName })
+  rename(path: string, newName: string, options: MutationOptions = {}) {
+    if (!options.dryRun) requireConfirmation('R2', options, 'file.rename')
+    const slash = path.lastIndexOf('/')
+    const dir = slash >= 0 ? path.slice(0, slash) : ''
+    const oldName = slash >= 0 ? path.slice(slash + 1) : path
+    return this.client.call(SOCKET.FILE, FS, 'Rename', {
+      dir,
+      old_name: oldName,
+      new_name: newName,
+      is_dry_run: Boolean(options.dryRun),
+    }).then((result) => asServerDryRun(options.dryRun, 'R2', result))
   }
 
   copyOrMove(source: string, destination: string, move = false, options: MutationOptions = {}) {
-    if (move && !options.dryRun) requireConfirmation('R2', options, 'file.copyOrMove')
+    if (!options.dryRun) requireConfirmation('R2', options, move ? 'file.move' : 'file.copy')
     return this.client.call(SOCKET.FILE, FS, 'CpMovePath', {
       source,
       destination,
       type: move,
       is_dry_run: Boolean(options.dryRun),
-    })
+    }).then((result) => asServerDryRun(options.dryRun, 'R2', result))
   }
 
   /**
@@ -148,7 +211,7 @@ export class FileApi extends ApiBase {
       path,
       forever: options.forever ?? false,
       is_dry_run: Boolean(options.dryRun),
-    }).then((result) => (options.dryRun ? { dryRun: 'server' as const, risk: level, result } : result))
+    }).then((result) => asServerDryRun(options.dryRun, level, result))
   }
 
   getQuota(path?: string) {
@@ -173,8 +236,11 @@ export class FileApi extends ApiBase {
     })
   }
 
-  deleteTag(tagId: string | number) {
-    return this.client.call(SOCKET.FILE, FM, 'DeleteTag', { tag_id: [tagId], is_dry_run: false })
+  deleteTag(tagId: string | number, options: MutationOptions = {}) {
+    if (!options.dryRun) requireConfirmation('R3', options, 'file.deleteTag')
+    return this.client.call(SOCKET.FILE, FM, 'DeleteTag', { tag_id: [tagId], is_dry_run: Boolean(options.dryRun) }).then((result) =>
+      asServerDryRun(options.dryRun, 'R3', result),
+    )
   }
 
   getFileTags(path: string) {
@@ -189,12 +255,13 @@ export class FileApi extends ApiBase {
     })
   }
 
-  deleteFileTag(path: string, tagId: string | number) {
+  deleteFileTag(path: string, tagId: string | number, options: MutationOptions = {}) {
+    if (!options.dryRun) requireConfirmation('R2', options, 'file.deleteFileTag')
     return this.client.call(SOCKET.FILE, FM, 'DeleteFileTag', {
       paths: [path],
       tag_id: tagId,
-      is_dry_run: false,
-    })
+      is_dry_run: Boolean(options.dryRun),
+    }).then((result) => asServerDryRun(options.dryRun, 'R2', result))
   }
 
   filterByTag(path: string, tagId: string | number, options: Record<string, unknown> = {}) {
@@ -206,13 +273,14 @@ export class FileApi extends ApiBase {
     })
   }
 
-  setQuota(path: string, quotaMb: number) {
+  setQuota(path: string, quotaMb: number, options: MutationOptions = {}) {
+    if (!options.dryRun) requireConfirmation('R2', options, 'file.setQuota')
     const bytes = Math.max(0, Math.floor(quotaMb)) * 1024 * 1024
     return this.client.call(SOCKET.FILE, FM, 'SetQuota', {
       path,
       quota: bytes,
-      is_dry_run: false,
-    })
+      is_dry_run: Boolean(options.dryRun),
+    }).then((result) => asServerDryRun(options.dryRun, 'R2', result))
   }
 
   md5sum(path: string) {
@@ -272,8 +340,9 @@ export class FileApi extends ApiBase {
       onConflict?: 'rename' | 'skip' | 'replace'
       verify?: boolean
       timeoutMs?: number
-    } = {},
+    } & MutationOptions = {},
   ) {
+    if (options.onConflict === 'replace' && !options.dryRun) requireConfirmation('R2', options, 'file.upload')
     const buf = toBuffer(data)
     const catalog = this.client.catalog
     const transport = this.client.transport
@@ -288,7 +357,7 @@ export class FileApi extends ApiBase {
       offset: 0,
       action_type: action,
       size: buf.length,
-      is_dry_run: false,
+      is_dry_run: Boolean(options.dryRun),
     })
     const metadataFields: Record<string, unknown> = {
       business_request: info.toString('base64'),
@@ -327,7 +396,8 @@ export class FileApi extends ApiBase {
     })
     const grpcCode = response.headers['x-grpc-code']
     if (response.statusCode === 200 && (grpcCode === undefined || grpcCode === '0')) {
-      return decodeMessage(catalog, 'ugidl.openapi.upload.UploadResponse', response.body)
+      const value = decodeMessage(catalog, 'ugidl.openapi.upload.UploadResponse', response.body)
+      return asServerDryRun(options.dryRun, 'R2', value)
     }
     let parsed: { message?: string; code?: string; request_id?: string } = {}
     try {
@@ -339,6 +409,132 @@ export class FileApi extends ApiBase {
       code: parsed.code || (grpcCode ? `grpc_${String(grpcCode)}` : 'http_error'),
       status: response.statusCode,
       requestId: parsed.request_id,
+    })
+  }
+
+  /**
+   * Upload a readable source of known length. File bytes stay in the stream; they are not concatenated first.
+   * `onConflict: 'replace'` is R2 and requires confirm. Dry-run sets the server `is_dry_run` flag.
+   */
+  async uploadStream(
+    path: string,
+    source: Readable,
+    size: number,
+    options: {
+      contentType?: string
+      onConflict?: 'rename' | 'skip' | 'replace'
+      timeoutMs?: number
+      signal?: AbortSignal
+      onProgress?: (progress: { transferred: number }) => void
+      sha256?: Buffer
+    } & MutationOptions = {},
+  ) {
+    if (options.onConflict === 'replace' && !options.dryRun) requireConfirmation('R2', options, 'file.upload')
+    if (!Number.isFinite(size) || size < 0) {
+      throw new OpenCLIError('uploadStream requires the exact byte length so the request can be streamed', {
+        code: 'bad_request',
+      })
+    }
+    const catalog = this.client.catalog
+    const transport = this.client.transport
+    const action =
+      options.onConflict === 'skip'
+        ? 'UPLOAD_ACTION_TYPE_IGNORE'
+        : options.onConflict === 'replace'
+          ? 'UPLOAD_ACTION_TYPE_OVERRIDE'
+          : 'UPLOAD_ACTION_TYPE_RENAME'
+    const contentType = options.contentType || 'application/octet-stream'
+    const info = encodeMessage(catalog, 'ugidl.filemgr.transfer.UploadFileInfo', {
+      path,
+      offset: 0,
+      action_type: action,
+      size,
+      is_dry_run: Boolean(options.dryRun),
+    })
+    const metadataFields: Record<string, unknown> = {
+      business_request: info.toString('base64'),
+      file_name: basename(path),
+      content_type: contentType,
+      file_size: size,
+    }
+    if (options.sha256) metadataFields.sha256 = options.sha256.toString('base64')
+    const metadata = encodeMessage(catalog, 'ugidl.openapi.upload.UploadMetadata', metadataFields)
+    let transferred = 0
+    const counted = new Readable({
+      read() {
+        source.resume()
+      },
+    })
+    source.on('data', (chunk: Buffer) => {
+      transferred += chunk.length
+      options.onProgress?.({ transferred })
+      if (!counted.push(chunk)) source.pause()
+    })
+    source.on('end', () => counted.push(null))
+    source.on('error', (error) => counted.destroy(error))
+    counted.on('resume', () => source.resume())
+    const endpoint = await transport.ensureEndpoint()
+    const url = new URL(endpoint)
+    transport.assertProtectedTransport(url)
+    const target = new URL(
+      `${url.pathname.replace(/\/$/, '')}/ugreen/opencli/v1/${encodeURIComponent(SOCKET.FILE)}/filemgr.Filemgr/UploadFile`,
+      url,
+    )
+    const framed = streamMultipartFile(metadata, counted, size, basename(path), contentType)
+    const response = await postMultipartStream({
+      url: target,
+      token: transport.token,
+      timeoutMs: options.timeoutMs ?? Math.max(transport.timeoutMs, 120_000),
+      userAgent: transport.userAgent,
+      httpAgent: transport.httpAgent,
+      httpsAgent: transport.httpsAgent,
+      rejectUnauthorized: transport.rejectUnauthorized,
+      stream: framed.stream,
+      contentType: framed.contentType,
+      contentLength: framed.contentLength,
+      signal: options.signal,
+    })
+    const grpcCode = response.headers['x-grpc-code']
+    if (response.statusCode === 200 && (grpcCode === undefined || grpcCode === '0')) {
+      const value = decodeMessage(catalog, 'ugidl.openapi.upload.UploadResponse', response.body)
+      return asServerDryRun(options.dryRun, 'R2', value)
+    }
+    let parsed: { message?: string; code?: string; request_id?: string } = {}
+    try {
+      parsed = JSON.parse(response.body.toString('utf8')) as typeof parsed
+    } catch {
+      parsed = {}
+    }
+    throw new OpenCLIError(parsed.message || parsed.code || `OpenCLI upload HTTP ${response.statusCode}`, {
+      code: parsed.code || (grpcCode ? `grpc_${String(grpcCode)}` : 'http_error'),
+      status: response.statusCode,
+      requestId: parsed.request_id,
+    })
+  }
+
+  /** Stream a local file. Hashes in a separate pass when verify is left on, so the body is never buffered. */
+  async uploadFrom(
+    remotePath: string,
+    localPath: string,
+    options: {
+      contentType?: string
+      onConflict?: 'rename' | 'skip' | 'replace'
+      verify?: boolean
+      timeoutMs?: number
+      signal?: AbortSignal
+      onProgress?: (progress: { transferred: number }) => void
+    } & MutationOptions = {},
+  ) {
+    const info = await stat(localPath)
+    let sha256: Buffer | undefined
+    if (options.verify !== false) {
+      const hash = createHash('sha256')
+      await pipeline(createReadStream(localPath, { highWaterMark: 64 * 1024 }), hash)
+      sha256 = hash.digest()
+    }
+    return this.uploadStream(remotePath, createReadStream(localPath, { highWaterMark: 64 * 1024 }), info.size, {
+      ...options,
+      sha256,
     })
   }
 }

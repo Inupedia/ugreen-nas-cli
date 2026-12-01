@@ -1,6 +1,6 @@
 # Roadmap
 
-Positioning: SDK first, CLI second, MCP ready. This is a plan, not a claim that later items already exist.
+Positioning: SDK first, CLI second, MCP ready. This is a plan. Items below say what is present in this repository and what is still missing.
 
 ## 0.1.1 (landed)
 
@@ -9,17 +9,31 @@ Positioning: SDK first, CLI second, MCP ready. This is a plan, not a claim that 
 - R2/R3 operations require `confirm` / `--yes`. Dry-run is labeled server or local plan
 - CI covers three operating systems. A tag publishes the SDK, then the CLI
 
-## 0.2.0 (not implemented)
+## 0.2.0 (this release)
 
-- Generate typed APIs from the protobuf catalog. Keep `client.file.list()` and add `client.rpc.call()`. Do not expose every RPC as a CLI or MCP tool
-- Real streaming: `uploadStream`, `downloadStream`, `downloadTo`, `uploadFrom`, `search.iterate`, with abort, progress, and backpressure. `readBytes` must not return a truncated file as if it were complete
-- Connection lifecycle: `close()`, per-device concurrency, retry only for idempotent reads
-- Separate mapping coverage from behavior tests. Add a local OpenCLI mock for auth, TLS, redirects, disconnects, and incomplete uploads
+Landed:
+
+- Overwrite upload, rename, copy, quota, tag deletion, and app install/update require confirmation
+- A token is bound to a device id and endpoint. A damaged TLS pin file fails closed
+- npm publish requires a matching version tag. A manual dry-run does not publish
+- `client.rpc.call(service, method, request)` is indexed from the catalog and is not exposed as CLI or MCP tools
+- `uploadFrom`, `uploadStream`, `downloadStream`, and `downloadTo` move file bytes without concatenating the whole file first
+- `close()`, status, a per-client concurrency limit, `AbortSignal`, and retry only when `idempotent` is set
+- `capabilities()` probes a few read calls and leaves write and delete as `unknown`
+- `unc-diff` compares identity strings, volume counts, and CPU field shape
+
+Still open:
+
+- Generated field interfaces for every protobuf message
+- Search iteration still waits for the WebSocket to finish before the first yield
+- UGREENlink is resolved once per client, not again after the relay changes
+- The 88-command matrix is still a mapping. Differential coverage is four read-only cases
+- MCP adapter module
 
 ## 0.3.0 (not implemented)
 
-- `client.capabilities()` with supported, unsupported, denied, and unknown. Do not probe by running destructive calls
-- An MCP adapter module outside the SDK core, so tools can be filtered by device capability
+- Filter MCP tools from `capabilities()` without probing writes
+- An MCP adapter module outside the SDK core
 
 ## Out of scope
 

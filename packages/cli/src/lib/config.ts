@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { OpenCLIError, type TlsMode } from '@inupedia/ugreen-nas-sdk'
-import { keychainGet } from './credentials.js'
+import { credentialAccount, keychainGet } from './credentials.js'
 
 export type DeviceConfig = {
   id: string
@@ -10,6 +10,8 @@ export type DeviceConfig = {
   /** Never print this. Loaded from env preferred over disk. */
   token?: string
   tlsMode?: TlsMode
+  /** Endpoint the stored token was verified against. A later address change must not reuse it. */
+  credentialEndpoint?: string
 }
 
 export type CliConfig = {
@@ -46,6 +48,7 @@ export function saveConfig(config: CliConfig): void {
           // Prefer env for tokens; omit from disk by default.
           ...(d.token ? { token: d.token } : {}),
           tlsMode: d.tlsMode,
+          ...(d.credentialEndpoint ? { credentialEndpoint: d.credentialEndpoint } : {}),
         },
       ]),
     ),
@@ -98,8 +101,15 @@ export function resolveCredentials(deviceId?: string): ResolvedCredentials {
         { code: 'device_mismatch' },
       )
     }
+    if (device.credentialEndpoint && !sameEndpoint(device.credentialEndpoint, device.endpoint)) {
+      throw new OpenCLIError(
+        `Device "${deviceId}" endpoint changed after its token was stored. Run auth login again so the token is verified for ${device.endpoint}.`,
+        { code: 'credential_endpoint_mismatch' },
+      )
+    }
     let token = device.token
-    if (!token) token = keychainGet(deviceId)
+    if (!token) token = keychainGet(credentialAccount(deviceId, device.endpoint))
+    if (!token && !device.credentialEndpoint) token = keychainGet(deviceId)
     const envBound = Boolean(envUrl) && sameEndpoint(envUrl, device.endpoint)
     if (!token && envToken && (envBound || envDevice === deviceId)) token = envToken
     if (!token) {
@@ -133,7 +143,17 @@ export function resolveCredentials(deviceId?: string): ResolvedCredentials {
     )
   }
   const device = cfg.devices[id]!
-  const token = device.token || keychainGet(id) || envToken
+  if (device.credentialEndpoint && !sameEndpoint(device.credentialEndpoint, device.endpoint)) {
+    throw new OpenCLIError(
+      `Device "${id}" endpoint changed after its token was stored. Run auth login again.`,
+      { code: 'credential_endpoint_mismatch' },
+    )
+  }
+  const token =
+    device.token ||
+    keychainGet(credentialAccount(id, device.endpoint)) ||
+    (!device.credentialEndpoint ? keychainGet(id) : undefined) ||
+    envToken
   if (!token) {
     throw new OpenCLIError(`Device "${id}" has no token. Set UGREEN_NAS_TOKEN or re-login.`, {
       code: 'device_token_missing',

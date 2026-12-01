@@ -1,7 +1,7 @@
 import type { Command } from 'commander'
 import { UgreenNasClient } from '@inupedia/ugreen-nas-sdk'
 import { loadConfig, saveConfig } from '../lib/config.js'
-import { keychainSet, promptHidden, readTokenStdin } from '../lib/credentials.js'
+import { credentialAccount, credentialStoreWarning, keychainDelete, keychainSet, promptHidden, readTokenStdin } from '../lib/credentials.js'
 import { isJson, withCommonOptions } from '../lib/opts.js'
 import { printError, printJson } from '../lib/output.js'
 import { CLI_USER_AGENT } from '../lib/version.js'
@@ -44,18 +44,35 @@ export function registerAuthCommands(program: Command): void {
       let tokenStored: 'keychain' | 'config' | 'none' = 'none'
       if (opts.save) {
         const cfg = loadConfig()
-        const device: { id: string; endpoint: string; tlsMode: typeof opts.tls; token?: string } = {
+        const previous = cfg.devices[opts.id]
+        const endpointChanged = Boolean(previous && previous.endpoint.trim().toLowerCase() !== String(opts.endpoint).trim().toLowerCase())
+        if (endpointChanged && previous) {
+          keychainDelete(credentialAccount(opts.id, previous.endpoint))
+          keychainDelete(credentialAccount(opts.id, previous.credentialEndpoint || previous.endpoint))
+          keychainDelete(opts.id)
+        }
+        const device: {
+          id: string
+          endpoint: string
+          tlsMode: typeof opts.tls
+          token?: string
+          credentialEndpoint?: string
+        } = {
           id: opts.id,
           endpoint: opts.endpoint,
           tlsMode: opts.tls,
         }
         if (opts.saveToken) {
-          if (keychainSet(opts.id, token)) tokenStored = 'keychain'
+          device.credentialEndpoint = opts.endpoint
+          if (keychainSet(credentialAccount(opts.id, opts.endpoint), token)) tokenStored = 'keychain'
           else {
             device.token = token
             tokenStored = 'config'
-            process.stderr.write('Warning: OS credential store is unavailable. Token written to the config file (mode 0600).\n')
+            process.stderr.write(`Warning: ${credentialStoreWarning()}\n`)
           }
+        } else if (!endpointChanged && previous?.token) {
+          device.token = previous.token
+          device.credentialEndpoint = previous.credentialEndpoint
         }
         cfg.devices[opts.id] = device
         cfg.defaultDevice = opts.id

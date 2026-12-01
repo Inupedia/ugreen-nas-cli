@@ -11,7 +11,7 @@
 
 ## 状态
 
-`0.1.1` — 已原生实现 OpenCLI（含流式与 multipart 上传），默认真书校验 TLS，可在**不安装官方 unc** 的情况下连接真实 NAS。
+`0.2.0` — 已原生实现 OpenCLI，默认真书校验 TLS，危险操作需要确认，并提供按协议目录索引的 `client.rpc`。可在**不安装官方 unc** 的情况下连接真实 NAS。
 
 ugreen-nas-mcp 目录 **88/88** 已映射到 SDK+CLI。这是命令映射，不是完整兼容性证明。详见[功能覆盖矩阵](./docs/reports/coverage-matrix.md)、[路线图](./docs/roadmap.md)与[遗留问题](./docs/reports/remaining-issues.md)。
 

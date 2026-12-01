@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { shouldPublish, tagVersion } from './release-policy.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const dryRun = process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true'
@@ -57,6 +58,21 @@ function publish(rel) {
 if (!dryRun && !token) {
   console.error('NPM_TOKEN is required to publish')
   process.exit(1)
+}
+
+const eventName = process.env.GITHUB_EVENT_NAME || (dryRun ? 'workflow_dispatch' : 'push')
+const ref = process.env.GITHUB_REF || ''
+if (process.env.GITHUB_ACTIONS === 'true' && !shouldPublish({ eventName, ref, dryRun })) {
+  console.error('Refusing to publish. A real publish requires a version tag, passing tests, and dry_run=false.')
+  process.exit(1)
+}
+if (!dryRun && process.env.GITHUB_ACTIONS === 'true') {
+  const tagged = tagVersion(ref)
+  const sdk = readVersion('packages/sdk/package.json')
+  if (tagged !== sdk.version) {
+    console.error(`Refusing to publish ${sdk.version} from tag ${ref}`)
+    process.exit(1)
+  }
 }
 
 publish('packages/sdk/package.json')

@@ -147,7 +147,7 @@ describe.skipIf(!hasLive)('live stream + isolated write', () => {
     createdPaths.push(dir)
     const file = `${dir}/upload.bin`
     const payload = Buffer.from(`multipart-${stamp}`)
-    await client.file.upload(file, payload, { onConflict: 'replace' })
+    await client.file.upload(file, payload, { onConflict: 'replace', confirm: true })
     createdPaths.push(file)
     const bytes = await client.file.readBytes(file)
     expect(bytes.equals(payload)).toBe(true)

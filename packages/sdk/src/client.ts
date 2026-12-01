@@ -10,6 +10,10 @@ import { FileApi } from './api/file.js'
 import { SearchApi } from './api/search.js'
 import { StorageApi } from './api/storage.js'
 import { TaskApi } from './api/task.js'
+import { OpenCLIError } from './errors.js'
+import { RPC_METHODS, type RpcMethod } from './generated/methods.js'
+import { socketForService } from './rpc.js'
+import { classifyProbe, type CapabilityState } from './capabilities.js'
 
 export type UgreenNasClientOptions = OpenCLIClientOptions & {
   catalog?: ProtoCatalog
@@ -56,11 +60,51 @@ export class UgreenNasClient {
     return this.transport.ensureEndpoint()
   }
 
+  close(): void {
+    this.transport.close()
+  }
+
+  status() {
+    return this.transport.status()
+  }
+
+  readonly rpc = {
+    /**
+     * Low-level call. A catalog entry is not exposed as a CLI or MCP tool.
+     * Streaming methods return the collected frames.
+     */
+    call: (
+      service: string,
+      method: string,
+      request: Record<string, unknown> = {},
+      options: { socketId?: string; signal?: AbortSignal; timeoutMs?: number; idempotent?: boolean; retry?: number } = {},
+    ) => this.rpcCall(service, method, request, options),
+  }
+
+  private rpcCall(
+    service: string,
+    method: string,
+    request: Record<string, unknown>,
+    options: { socketId?: string; signal?: AbortSignal; timeoutMs?: number; idempotent?: boolean; retry?: number },
+  ) {
+    const spec: RpcMethod | undefined = RPC_METHODS[`${service}/${method}`]
+    if (!spec) throw new OpenCLIError(`Unknown RPC ${service}/${method}`, { code: 'unknown_rpc' })
+    const socketId = options.socketId || socketForService(service)
+    if (!socketId) {
+      throw new OpenCLIError(`No socket mapping for ${service}. Pass socketId.`, { code: 'unknown_socket' })
+    }
+    if (spec.serverStreaming || spec.clientStreaming) {
+      return this.callStream(socketId, service, method, request, options.timeoutMs)
+    }
+    return this.call(socketId, service, method, request, options)
+  }
+
   async call(
     socketId: string,
     service: string,
     method: string,
     request: Record<string, unknown> = {},
+    options: { signal?: AbortSignal; idempotent?: boolean; retry?: number } = {},
   ): Promise<Record<string, unknown>> {
     const result = await this.transport.call({
       socketId,
@@ -68,6 +112,9 @@ export class UgreenNasClient {
       method,
       request,
       catalog: this.catalog,
+      signal: options.signal,
+      idempotent: options.idempotent,
+      retry: options.retry,
     })
     return unwrapOpenCLIResult(result)
   }
@@ -89,6 +136,45 @@ export class UgreenNasClient {
       timeoutMs,
       moreRequests,
     })
+  }
+
+  /**
+   * Read-only capability snapshot. Write and delete stay `unknown`; they are not probed.
+   */
+  async capabilities(): Promise<{
+    model: string
+    firmware: string
+    capabilities: Record<string, Record<string, CapabilityState>>
+  }> {
+    const capabilities: Record<string, Record<string, CapabilityState>> = {
+      ctl: { osIdentity: 'unknown' },
+      storage: { volumes: 'unknown' },
+      task: { overview: 'unknown' },
+      docker: { list: 'unknown', create: 'unknown', stop: 'unknown' },
+      file: { read: 'unknown', write: 'unknown', remove: 'unknown' },
+    }
+    const probes: Array<[string, string, () => Promise<unknown>]> = [
+      ['ctl', 'osIdentity', () => this.ctl.osIdentity()],
+      ['storage', 'volumes', () => this.storage.volumes()],
+      ['task', 'overview', () => this.task.overview()],
+      ['docker', 'list', () => this.docker.containers()],
+    ]
+    let model = ''
+    let firmware = ''
+    for (const [group, name, probe] of probes) {
+      try {
+        const value = await probe()
+        capabilities[group]![name] = 'supported'
+        if (group === 'ctl' && value && typeof value === 'object') {
+          const identity = value as { model?: unknown; system_version?: unknown }
+          model = String(identity.model || model)
+          firmware = String(identity.system_version || firmware)
+        }
+      } catch (error) {
+        capabilities[group]![name] = classifyProbe(error)
+      }
+    }
+    return { model, firmware, capabilities }
   }
 
   /** Cheap connectivity + auth probe (prefers OS identity; falls back to task overview). */

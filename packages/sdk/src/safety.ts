@@ -26,6 +26,11 @@ export function requireConfirmation(
   )
 }
 
+export function asServerDryRun<T>(enabled: boolean | undefined, risk: RiskLevel, result: T) {
+  if (!enabled) return result
+  return { dryRun: 'server' as const, risk, result }
+}
+
 export function localPlan(operation: string, detail: Record<string, unknown>) {
   return {
     dryRun: 'local_plan' as const,

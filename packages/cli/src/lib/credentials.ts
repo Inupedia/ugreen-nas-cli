@@ -2,6 +2,18 @@ import { spawnSync } from 'node:child_process'
 
 const SERVICE = 'ugreen-nas'
 
+/** Bind a stored secret to one device id and one endpoint, so a reused id cannot keep an old token. */
+export function credentialAccount(deviceId: string, endpoint: string): string {
+  return `${deviceId} ${endpoint.trim().toLowerCase()}`
+}
+
+export function credentialStoreWarning(): string {
+  if (process.platform === 'win32') {
+    return 'Windows has no native credential store in this CLI. The token will be written to the config file (mode 0600). This is not a cross-platform secret store.'
+  }
+  return 'OS credential store is unavailable. Token written to the config file (mode 0600).'
+}
+
 /** Read a token from the OS credential store. Returns undefined when unavailable. */
 export function keychainGet(account: string): string | undefined {
   try {
@@ -18,6 +30,18 @@ export function keychainGet(account: string): string | undefined {
     return undefined
   }
   return undefined
+}
+
+export function keychainDelete(account: string): void {
+  try {
+    if (process.platform === 'darwin') {
+      spawnSync('security', ['delete-generic-password', '-s', SERVICE, '-a', account], { encoding: 'utf8' })
+    } else if (process.platform === 'linux') {
+      spawnSync('secret-tool', ['clear', 'service', SERVICE, 'account', account], { encoding: 'utf8' })
+    }
+  } catch {
+    /* best effort */
+  }
 }
 
 /** Store a token. Returns false on Windows and when the helper is missing. */

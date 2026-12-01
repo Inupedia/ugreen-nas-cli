@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.0 — 2026-12-01
+
+### Security
+- Upload replace, rename, copy, quota changes, tag deletion, app install, and app update require `confirm` / `--yes`
+- A saved token is bound to the device id and endpoint. Changing the address requires `auth login` again
+- A damaged TLS pin file fails closed instead of trusting a new certificate
+- Windows tells the user that the token falls back to a mode-0600 config file
+
+### SDK
+- `client.rpc.call(service, method, request)` is indexed from the protobuf catalog (533 methods). It is not exposed as CLI or MCP tools
+- `file.uploadFrom`, `file.uploadStream`, `file.downloadStream`, and `file.downloadTo` move file bytes without buffering the whole file first
+- `readBytes` throws `payload_too_large` when the file continues past the limit
+- `client.close()`, `client.status()`, per-client concurrency, `AbortSignal`, and retry only for calls marked `idempotent`
+- `client.capabilities()` probes read-only calls and leaves write and delete as `unknown`
+
+### Release
+- npm publish runs only for a version tag after tests pass, and a manual dry-run cannot publish
+- Release workflow uses one `npm-release` concurrency group
+
 ## 0.1.1 — 2026-12-01
 
 ### Security

@@ -79,6 +79,25 @@ describe('resolveCredentials', () => {
     expect(creds.source).toBe('device:nas-b')
   })
 
+  it('refuses a stored token after the device endpoint changes', () => {
+    dir = mkdtempSync(join(tmpdir(), 'ugreen-cfg-'))
+    process.env.UGREEN_NAS_CONFIG = join(dir, 'config.json')
+    saveConfig({
+      devices: {
+        'nas-b': {
+          id: 'nas-b',
+          endpoint: 'https://nas-b.example',
+          token: 'ugpoa_v1.device.secret',
+          credentialEndpoint: 'nas-b',
+        },
+      },
+    })
+    delete process.env.UGREEN_NAS_TOKEN
+    delete process.env.UGREEN_NAS_UGLINK_ID
+    delete process.env.UGREEN_NAS_URL
+    expect(() => resolveCredentials('nas-b')).toThrow(/credential_endpoint_mismatch|auth login/)
+  })
+
   it('refuses a missing device instead of falling back to env', () => {
     dir = mkdtempSync(join(tmpdir(), 'ugreen-cfg-'))
     process.env.UGREEN_NAS_CONFIG = join(dir, 'config.json')

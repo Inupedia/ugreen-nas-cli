@@ -82,6 +82,8 @@ export type OpenCLIClientOptions = {
    * Plaintext is refused so a token is not sent before a protected channel exists.
    */
   allowInsecureHttp?: boolean
+  /** In-flight request cap for this NAS. Default 4. */
+  maxConcurrent?: number
 }
 
 export type CallOptions = {
@@ -90,6 +92,10 @@ export type CallOptions = {
   method: string
   request?: Record<string, unknown>
   catalog: ProtoCatalog
+  signal?: AbortSignal
+  /** Required before any retry. Deletes, moves, and uploads must leave this unset. */
+  idempotent?: boolean
+  retry?: number
 }
 
 export type CallResult = {
@@ -117,6 +123,10 @@ export class OpenCLIClient {
   lookupImpl?: typeof dnsLookup
   userAgent: string
   allowInsecureHttp: boolean
+  maxConcurrent: number
+  closed = false
+  private inflight = 0
+  private readonly waiters: Array<() => void> = []
   private resolvePromise: Promise<string> | null = null
   private resolved = false
 
@@ -127,6 +137,7 @@ export class OpenCLIClient {
     this.timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 15_000
     this.userAgent = options.userAgent || SDK_USER_AGENT
     this.allowInsecureHttp = options.allowInsecureHttp === true
+    this.maxConcurrent = Math.max(1, Number(options.maxConcurrent) || 4)
     this.fetchImpl = options.fetchImpl
     this.lookupImpl = options.lookupImpl
 
@@ -168,6 +179,48 @@ export class OpenCLIClient {
     return this.resolvePromise
   }
 
+  status() {
+    return {
+      closed: this.closed,
+      endpoint: this.endpoint,
+      tlsMode: this.tlsMode,
+      inflight: this.inflight,
+      queued: this.waiters.length,
+    }
+  }
+
+  close(): void {
+    this.closed = true
+    this.httpAgent.destroy()
+    this.httpsAgent.destroy()
+    const pending = this.waiters.splice(0)
+    for (const wake of pending) wake()
+  }
+
+  private acquire(): Promise<void> {
+    if (this.closed) return Promise.reject(new OpenCLIError('Client is closed', { code: 'closed' }))
+    if (this.inflight < this.maxConcurrent) {
+      this.inflight += 1
+      return Promise.resolve()
+    }
+    return new Promise((resolve, reject) => {
+      this.waiters.push(() => {
+        if (this.closed) {
+          reject(new OpenCLIError('Client is closed', { code: 'closed' }))
+          return
+        }
+        this.inflight += 1
+        resolve()
+      })
+    })
+  }
+
+  private release(): void {
+    this.inflight = Math.max(0, this.inflight - 1)
+    const next = this.waiters.shift()
+    next?.()
+  }
+
   /** Refuse to attach a bearer token to plaintext HTTP unless explicitly allowed. */
   assertProtectedTransport(url: URL): void {
     if (url.protocol === 'http:' && !this.allowInsecureHttp) {
@@ -179,6 +232,27 @@ export class OpenCLIClient {
   }
 
   async call(options: CallOptions): Promise<CallResult> {
+    if (this.closed) throw new OpenCLIError('Client is closed', { code: 'closed' })
+    if (options.signal?.aborted) throw new OpenCLIError('The request was aborted', { code: 'aborted' })
+    const attempts = options.idempotent === true ? Math.min(3, Math.max(1, Number(options.retry) || 1)) : 1
+    let last: unknown
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      await this.acquire()
+      try {
+        return await this.callOnce(options)
+      } catch (error) {
+        last = error
+        const code = error instanceof OpenCLIError ? error.code : ''
+        const retryable = code === 'timeout' || code === 'network'
+        if (attempt + 1 >= attempts || !retryable) throw error
+      } finally {
+        this.release()
+      }
+    }
+    throw last
+  }
+
+  private async callOnce(options: CallOptions): Promise<CallResult> {
     if (!this.configured) throw new OpenCLIError('NAS endpoint or access token is not configured', { code: 'not_configured' })
     const endpoint = await this.ensureEndpoint()
     const url = new URL(endpoint)
@@ -201,7 +275,7 @@ export class OpenCLIClient {
       'Content-Length': String(body.length),
       'User-Agent': this.userAgent,
     }
-    const response = await this.request(target, headers, body)
+    const response = await this.request(target, headers, body, 0, options.signal)
     const grpcCode = response.headers['x-grpc-code']
     if (response.statusCode === 200 && (grpcCode === undefined || grpcCode === '0')) {
       try {
@@ -236,6 +310,22 @@ export class OpenCLIClient {
     options: CallOptions & {
       timeoutMs?: number
       /** Additional client-stream DATA payloads after the first `request` (e.g. upload chunks). */
+      moreRequests?: Record<string, unknown>[]
+    },
+  ): Promise<Record<string, unknown>[]> {
+    if (this.closed) throw new OpenCLIError('Client is closed', { code: 'closed' })
+    if (options.signal?.aborted) throw new OpenCLIError('The request was aborted', { code: 'aborted' })
+    await this.acquire()
+    try {
+      return await this.streamOnce(options)
+    } finally {
+      this.release()
+    }
+  }
+
+  private async streamOnce(
+    options: CallOptions & {
+      timeoutMs?: number
       moreRequests?: Record<string, unknown>[]
     },
   ): Promise<Record<string, unknown>[]> {
@@ -310,6 +400,15 @@ export class OpenCLIClient {
           finish(new OpenCLIError(status.message || 'OpenCLI stream failed', { code: 'stream_error' }))
         }
       })
+      const onAbort = () => {
+        try {
+          socket.close()
+        } catch {
+          /* already closed */
+        }
+        finish(new OpenCLIError('The stream was aborted', { code: 'aborted' }))
+      }
+      options.signal?.addEventListener('abort', onAbort, { once: true })
       socket.on('error', (error) => {
         finish(new OpenCLIError(`Cannot connect to NAS stream: ${error.message}`, { code: 'network', cause: error }))
       })
@@ -333,6 +432,7 @@ export class OpenCLIClient {
     headers: Record<string, string>,
     body: Buffer | undefined,
     redirects = 0,
+    signal?: AbortSignal,
   ): Promise<HttpResponse> {
     return new Promise((resolve, reject) => {
       const url = target instanceof URL ? target : new URL(target)
@@ -347,6 +447,7 @@ export class OpenCLIClient {
           headers,
           agent: url.protocol === 'http:' ? this.httpAgent : this.httpsAgent,
           rejectUnauthorized: this.rejectUnauthorized,
+          signal,
         },
         (res) => {
           const statusCode = res.statusCode || 0
@@ -373,7 +474,7 @@ export class OpenCLIClient {
             const nextHeaders = headersForRedirect(url, next, headers, this.allowInsecureHttp)
             const nextBody = statusCode === 303 ? undefined : body
             if (statusCode === 303) nextHeaders['Content-Length'] = '0'
-            resolve(this.request(next, nextHeaders, nextBody, redirects + 1))
+            resolve(this.request(next, nextHeaders, nextBody, redirects + 1, signal))
             return
           }
           const chunks: Buffer[] = []
@@ -386,6 +487,7 @@ export class OpenCLIClient {
       })
       req.on('error', (error) => {
         if (error instanceof OpenCLIError) reject(error)
+        else if ((error as { name?: string }).name === 'AbortError') reject(new OpenCLIError('The request was aborted', { code: 'aborted', cause: error }))
         else reject(new OpenCLIError(`Cannot connect to NAS: ${error.message}`, { code: 'network', cause: error }))
       })
       req.end(body)

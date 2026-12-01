@@ -64,18 +64,21 @@ export function registerAppCommands(program: Command): void {
     }
   })
 
-  withCommonOptions(
-    app
-      .command('install')
-      .argument('<appId>', 'App id')
-      .requiredOption('--volume <volume>', 'Install volume e.g. /volume1'),
-  ).action(async (appId: string, opts: { volume: string }, cmd) => {
+  withMutationOptions(
+    withCommonOptions(
+      app
+        .command('install')
+        .argument('<appId>', 'App id')
+        .requiredOption('--volume <volume>', 'Install volume e.g. /volume1'),
+    ),
+  ).action(async (appId: string, opts: { volume: string; yes?: boolean; dryRun?: boolean }, cmd) => {
     const json = isJson(cmd, program)
     try {
       const frames = await createClient(deviceId(program)).app.installStream({
         app_id: appId,
         path: opts.volume,
         no_start: true,
+        ...mutationFrom(opts),
       })
       printJson({ success: true, frames }, json)
     } catch (error) {
@@ -83,10 +86,10 @@ export function registerAppCommands(program: Command): void {
     }
   })
 
-  withCommonOptions(app.command('update').argument('<appId>', 'App id')).action(async (appId: string, _o, cmd) => {
+  withMutationOptions(withCommonOptions(app.command('update').argument('<appId>', 'App id'))).action(async (appId: string, opts: { yes?: boolean; dryRun?: boolean }, cmd) => {
     const json = isJson(cmd, program)
     try {
-      const frames = await createClient(deviceId(program)).app.updateStream({ app_id: appId })
+      const frames = await createClient(deviceId(program)).app.updateStream({ app_id: appId, ...mutationFrom(opts) })
       printJson({ success: true, frames }, json)
     } catch (error) {
       printError(error, json)
