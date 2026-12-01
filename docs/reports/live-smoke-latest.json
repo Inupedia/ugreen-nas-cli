@@ -1,0 +1,72 @@
+{
+  "when": "2026-12-01T07:56:04.216Z",
+  "tlsMode": "strict",
+  "results": {
+    "ping": {
+      "ok": true,
+      "probe": "osIdentity",
+      "endpointHost": "*.cn79.ug.link",
+      "identityKeys": [
+        "system_version",
+        "model"
+      ]
+    },
+    "overview": {
+      "ok": true,
+      "topKeys": [
+        "cpu_used_percent",
+        "cpu_temperature",
+        "mem_used_percent",
+        "mem_used",
+        "mem_total",
+        "device_fans",
+        "nets",
+        "disks"
+      ]
+    },
+    "volumes": {
+      "ok": true,
+      "topKeys": [
+        "volumes"
+      ]
+    },
+    "disks": {
+      "ok": true,
+      "topKeys": [
+        "list"
+      ]
+    },
+    "app.list": {
+      "ok": true,
+      "topKeys": [
+        "apps"
+      ]
+    },
+    "app.status": {
+      "ok": true,
+      "topKeys": [
+        "status"
+      ]
+    },
+    "docker.containers": {
+      "ok": true,
+      "topKeys": [
+        "result"
+      ]
+    },
+    "file.shared": {
+      "ok": true,
+      "topKeys": [
+        "data"
+      ]
+    },
+    "ctl.network": {
+      "ok": true,
+      "topKeys": [
+        "general",
+        "proxy"
+      ]
+    }
+  },
+  "uncAbsentFromMinimalPath": true
+}

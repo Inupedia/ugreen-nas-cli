@@ -1,0 +1,58 @@
+{
+  "name": "@inupedia/ugreen-nas-sdk",
+  "version": "0.1.0",
+  "description": "Independent TypeScript SDK for UGREEN NAS OpenCLI (no official unc runtime)",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./catalog": {
+      "types": "./dist/catalog/index.d.ts",
+      "import": "./dist/catalog/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "data/catalog.json",
+    "NOTICE-dsh-ugreen-nas.txt",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node ../../scripts/copy-sdk-assets.mjs",
+    "clean": "rm -rf dist",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --config vitest.config.ts",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "lint": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.1"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Inupedia/ugreen-nas-cli.git",
+    "directory": "packages/sdk"
+  },
+  "keywords": [
+    "ugreen",
+    "nas",
+    "ugos",
+    "opencli",
+    "sdk"
+  ]
+}

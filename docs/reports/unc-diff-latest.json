@@ -1,0 +1,49 @@
+{
+  "when": "2026-12-01T07:56:05.648Z",
+  "cases": [
+    {
+      "name": "os_identity",
+      "uncExit": 0,
+      "sdkError": null,
+      "uncSuccess": true,
+      "sdkHasModel": true,
+      "sdkHasVersion": true,
+      "aligned": true
+    },
+    {
+      "name": "storage_volumes",
+      "uncExit": 0,
+      "sdkError": null,
+      "uncSuccess": true,
+      "sdkHasVolumes": true,
+      "aligned": true
+    },
+    {
+      "name": "task_overview",
+      "uncExit": 0,
+      "sdkError": null,
+      "uncSuccess": true,
+      "sdkKeys": [
+        "cpu_used_percent",
+        "cpu_temperature",
+        "mem_used_percent",
+        "mem_used",
+        "mem_total",
+        "device_fans"
+      ],
+      "aligned": true
+    },
+    {
+      "name": "docker_ps",
+      "uncExit": 0,
+      "sdkError": null,
+      "uncSuccess": true,
+      "sdkOk": true,
+      "aligned": true
+    }
+  ],
+  "uncLogin": {
+    "ok": true,
+    "status": 0
+  }
+}

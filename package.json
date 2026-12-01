@@ -1,0 +1,29 @@
+{
+  "name": "ugreen-nas-cli-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Independent open-source UGREEN NAS SDK and CLI (OpenCLI native, no official unc runtime)",
+  "license": "MIT",
+  "packageManager": "pnpm@10.33.2",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "pnpm -r run build",
+    "test": "pnpm -r run test",
+    "test:unit": "pnpm --filter @inupedia/ugreen-nas-sdk test && pnpm --filter @inupedia/ugreen-nas-cli test",
+    "test:integration": "pnpm --filter @inupedia/ugreen-nas-sdk test:integration",
+    "lint": "pnpm -r run lint",
+    "typecheck": "pnpm -r run typecheck",
+    "cli": "pnpm --filter @inupedia/ugreen-nas-cli exec node --import tsx src/bin.ts",
+    "live:smoke": "node --env-file=.env scripts/live-smoke.mjs",
+    "clean": "pnpm -r run clean && rm -rf node_modules",
+    "live:diff": "node --env-file=.env scripts/unc-diff.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.1",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.4"
+  }
+}

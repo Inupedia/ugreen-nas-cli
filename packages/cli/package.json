@@ -1,0 +1,47 @@
+{
+  "name": "@inupedia/ugreen-nas-cli",
+  "version": "0.1.0",
+  "description": "Independent CLI for UGREEN NAS powered by @inupedia/ugreen-nas-sdk (no official unc runtime)",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "ugreen-nas": "./dist/bin.js",
+    "ugnas": "./dist/bin.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "clean": "rm -rf dist",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --config vitest.config.ts",
+    "lint": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@inupedia/ugreen-nas-sdk": "workspace:*",
+    "commander": "^14.0.1"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Inupedia/ugreen-nas-cli.git",
+    "directory": "packages/cli"
+  },
+  "keywords": [
+    "ugreen",
+    "nas",
+    "cli",
+    "ugos",
+    "opencli"
+  ]
+}

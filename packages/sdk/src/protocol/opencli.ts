@@ -1,0 +1,355 @@
+/**
+ * UGREEN NAS OpenCLI HTTP / WebSocket client.
+ *
+ * Adapted from BuvkB/dsh-ugreen-nas (MIT). See packages/sdk/NOTICE-dsh-ugreen-nas.txt.
+ */
+
+import http from 'node:http'
+import https from 'node:https'
+import type { Agent as HttpAgent } from 'node:http'
+import type { Agent as HttpsAgent } from 'node:https'
+import { lookup as dnsLookup } from 'node:dns/promises'
+import WebSocket from 'ws'
+import type { ProtoCatalog } from '../catalog/types.js'
+import { OpenCLIError } from '../errors.js'
+import { createAgents, type TlsMode, type TlsOptions } from '../tls/agent.js'
+import { decodeMessage, encodeMessage, methodSchema } from './protobuf.js'
+import { detectUgreenlinkId, normalizeEndpoint, resolveEndpoint } from './endpoint.js'
+
+const USER_AGENT = 'ugreen-nas-sdk/0.1.0'
+const STREAM_FRAME = { DATA: 0x01, HALF_CLOSE: 0x02, CANCEL: 0x03, STATUS: 0x13 } as const
+const MAX_REDIRECTS = 5
+const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308])
+
+function decodeStreamStatus(payload: Buffer): { code?: number; message?: string } {
+  const catalog: ProtoCatalog = {
+    messages: {
+      'opencli.StreamStatus': {
+        fields: [
+          { name: 'code', number: 1, type: 'INT32' },
+          { name: 'message', number: 2, type: 'STRING' },
+        ],
+      },
+    },
+    enums: {},
+  }
+  try {
+    return decodeMessage(catalog, 'opencli.StreamStatus', payload) as { code?: number; message?: string }
+  } catch {
+    return {}
+  }
+}
+
+export const unwrapOpenCLIResult = <T>(result: T | { value: T }): T =>
+  result && typeof result === 'object' && Object.prototype.hasOwnProperty.call(result, 'value')
+    ? (result as { value: T }).value
+    : (result as T)
+
+export type OpenCLIClientOptions = {
+  endpoint: string
+  token: string
+  timeoutMs?: number
+  /** @deprecated Prefer tls.mode. Kept for explicit local testing only. */
+  rejectUnauthorized?: boolean
+  tls?: TlsOptions
+  fetchImpl?: typeof fetch
+  lookupImpl?: typeof dnsLookup
+  userAgent?: string
+}
+
+export type CallOptions = {
+  socketId: string
+  service: string
+  method: string
+  request?: Record<string, unknown>
+  catalog: ProtoCatalog
+}
+
+export type CallResult = {
+  value: Record<string, unknown>
+  raw: Buffer
+  headers: http.IncomingHttpHeaders
+}
+
+type HttpResponse = {
+  statusCode: number
+  headers: http.IncomingHttpHeaders
+  body: Buffer
+}
+
+export class OpenCLIClient {
+  rawEndpoint: string
+  endpoint: string
+  token: string
+  timeoutMs: number
+  rejectUnauthorized: boolean
+  tlsMode: TlsMode
+  httpAgent: HttpAgent
+  httpsAgent: HttpsAgent
+  fetchImpl?: typeof fetch
+  lookupImpl?: typeof dnsLookup
+  userAgent: string
+  private resolvePromise: Promise<string> | null = null
+  private resolved = false
+
+  constructor(options: OpenCLIClientOptions) {
+    this.rawEndpoint = normalizeEndpoint(options.endpoint)
+    this.endpoint = this.rawEndpoint
+    this.token = String(options.token || '').trim()
+    this.timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 15_000
+    this.userAgent = options.userAgent || USER_AGENT
+    this.fetchImpl = options.fetchImpl
+    this.lookupImpl = options.lookupImpl
+
+    let tlsOpts: TlsOptions = options.tls ?? { mode: 'strict' }
+    // Legacy escape hatch: only when explicitly set false AND no tls.mode provided.
+    if (options.rejectUnauthorized === false && !options.tls) {
+      tlsOpts = { mode: 'insecure' }
+    }
+    const agents = createAgents(tlsOpts)
+    this.httpAgent = agents.httpAgent
+    this.httpsAgent = agents.httpsAgent
+    this.rejectUnauthorized = agents.rejectUnauthorized
+    this.tlsMode = agents.mode
+  }
+
+  get configured(): boolean {
+    return Boolean(this.endpoint && this.token)
+  }
+
+  async ensureEndpoint(): Promise<string> {
+    if (!this.rawEndpoint || this.resolved) return this.endpoint
+    if (!this.resolvePromise) {
+      this.resolvePromise = resolveEndpoint(this.rawEndpoint, {
+        timeoutMs: Math.min(this.timeoutMs, 8000),
+        fetchImpl: this.fetchImpl,
+        lookupImpl: this.lookupImpl,
+        userAgent: this.userAgent,
+      })
+        .then((resolved) => {
+          this.endpoint = resolved
+          this.resolved = true
+          return resolved
+        })
+        .catch((error) => {
+          this.resolvePromise = null
+          throw error
+        })
+    }
+    return this.resolvePromise
+  }
+
+  async call(options: CallOptions): Promise<CallResult> {
+    if (!this.configured) throw new OpenCLIError('NAS endpoint or access token is not configured', { code: 'not_configured' })
+    const { inputType, outputType } = methodSchema(options.catalog, options.service, options.method)
+    const body = encodeMessage(options.catalog, inputType, options.request || {})
+    const endpoint = await this.ensureEndpoint()
+    const url = new URL(endpoint)
+    const fullMethod = `/${options.service}/${options.method}`.replace(/^\/+/, '')
+    const target = new URL(
+      `${url.pathname.replace(/\/$/, '')}/ugreen/opencli/v1/${encodeURIComponent(options.socketId)}/${fullMethod}`,
+      url,
+    )
+    target.search = ''
+    target.hash = ''
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${this.token}`,
+      'Content-Type': 'application/x-protobuf',
+      Accept: 'application/x-protobuf',
+      'X-OpenCLI-Body-Format': 'protobuf',
+      'Content-Length': String(body.length),
+      'User-Agent': this.userAgent,
+    }
+    const response = await this.request(target, headers, body)
+    const grpcCode = response.headers['x-grpc-code']
+    if (response.statusCode === 200 && (grpcCode === undefined || grpcCode === '0')) {
+      try {
+        return {
+          value: decodeMessage(options.catalog, outputType, response.body),
+          raw: response.body,
+          headers: response.headers,
+        }
+      } catch (error) {
+        throw new OpenCLIError(`OpenCLI response decode failed: ${(error as Error).message}`, {
+          code: 'decode_failed',
+          status: response.statusCode,
+        })
+      }
+    }
+    type ErrorBody = { message?: string; code?: string; request_id?: string }
+    let parsed: ErrorBody = {}
+    try {
+      parsed = JSON.parse(response.body.toString('utf8')) as ErrorBody
+    } catch {
+      parsed = {}
+    }
+    const message = parsed.message || parsed.code || `OpenCLI HTTP ${response.statusCode}`
+    throw new OpenCLIError(message, {
+      code: parsed.code || (grpcCode ? `grpc_${String(grpcCode)}` : 'http_error'),
+      status: response.statusCode,
+      requestId: parsed.request_id || (response.headers['x-request-id'] as string | undefined),
+    })
+  }
+
+  async callStream(
+    options: CallOptions & {
+      timeoutMs?: number
+      /** Additional client-stream DATA payloads after the first `request` (e.g. upload chunks). */
+      moreRequests?: Record<string, unknown>[]
+    },
+  ): Promise<Record<string, unknown>[]> {
+    if (!this.configured) throw new OpenCLIError('NAS endpoint or access token is not configured', { code: 'not_configured' })
+    const { inputType, outputType } = methodSchema(options.catalog, options.service, options.method)
+    const frames = [options.request || {}, ...(options.moreRequests || [])].map((req) =>
+      encodeMessage(options.catalog, inputType, req),
+    )
+    const endpoint = await this.ensureEndpoint()
+    const url = new URL(endpoint)
+    const protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+    const fullMethod = `${options.service}/${options.method}`.replace(/^\/+/, '')
+    const wsUrl = `${protocol}//${url.host}${url.pathname.replace(/\/$/, '')}/ugreen/opencli/v1/${encodeURIComponent(options.socketId)}/${fullMethod}`
+    const waitMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : this.timeoutMs
+    const messages: Record<string, unknown>[] = []
+
+    return new Promise((resolve, reject) => {
+      let settled = false
+      let gotStatus = false
+      let timer: ReturnType<typeof setTimeout>
+      const socket = new WebSocket(wsUrl, ['ugreen.opencli.grpc-stream.v1'], {
+        headers: { Authorization: `Bearer ${this.token}`, 'User-Agent': this.userAgent },
+        rejectUnauthorized: this.rejectUnauthorized,
+        agent: url.protocol === 'https:' ? this.httpsAgent : undefined,
+        handshakeTimeout: waitMs,
+        perMessageDeflate: false,
+      })
+      const finish = (error?: Error) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        try {
+          socket.close()
+        } catch {
+          /* already closed */
+        }
+        if (error) reject(error)
+        else resolve(messages)
+      }
+      timer = setTimeout(() => {
+        finish(new OpenCLIError(`OpenCLI stream timed out (${waitMs}ms)`, { code: 'timeout' }))
+      }, waitMs)
+      socket.on('open', () => {
+        try {
+          for (const body of frames) {
+            socket.send(Buffer.concat([Buffer.from([STREAM_FRAME.DATA]), body]))
+          }
+          socket.send(Buffer.from([STREAM_FRAME.HALF_CLOSE]))
+        } catch (error) {
+          finish(new OpenCLIError(`OpenCLI stream send failed: ${(error as Error).message}`, { code: 'network' }))
+        }
+      })
+      socket.on('message', (data) => {
+        const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer)
+        if (buffer.length < 1) return
+        const type = buffer[0]!
+        const payload = buffer.subarray(1)
+        if (type === STREAM_FRAME.DATA) {
+          try {
+            messages.push(decodeMessage(options.catalog, outputType, payload))
+          } catch (error) {
+            finish(new OpenCLIError(`OpenCLI stream decode failed: ${(error as Error).message}`, { code: 'decode_failed' }))
+          }
+        } else if (type === STREAM_FRAME.STATUS) {
+          gotStatus = true
+          if (payload.length === 0) {
+            finish()
+            return
+          }
+          const status = decodeStreamStatus(payload)
+          finish(new OpenCLIError(status.message || 'OpenCLI stream failed', { code: 'stream_error' }))
+        }
+      })
+      socket.on('error', (error) => {
+        finish(new OpenCLIError(`Cannot connect to NAS stream: ${error.message}`, { code: 'network', cause: error }))
+      })
+      socket.on('close', (code, reason) => {
+        if (settled) return
+        if ((code === 1000 || code === 1005) && gotStatus) finish()
+        else {
+          finish(
+            new OpenCLIError(
+              `OpenCLI stream closed without STATUS (code ${code}${reason?.length ? ': ' + reason.toString() : ''}, received ${messages.length} frames)`,
+              { code: 'stream_closed' },
+            ),
+          )
+        }
+      })
+    })
+  }
+
+  request(
+    target: URL | string,
+    headers: Record<string, string>,
+    body: Buffer | undefined,
+    redirects = 0,
+  ): Promise<HttpResponse> {
+    return new Promise((resolve, reject) => {
+      const url = target instanceof URL ? target : new URL(target)
+      const lib = url.protocol === 'http:' ? http : https
+      const req = lib.request(
+        {
+          protocol: url.protocol,
+          hostname: url.hostname,
+          port: url.port || (url.protocol === 'http:' ? 80 : 443),
+          path: `${url.pathname}${url.search}`,
+          method: body === undefined ? 'GET' : 'POST',
+          headers,
+          agent: url.protocol === 'http:' ? this.httpAgent : this.httpsAgent,
+          rejectUnauthorized: this.rejectUnauthorized,
+        },
+        (res) => {
+          const statusCode = res.statusCode || 0
+          const location = res.headers?.location
+          if (REDIRECT_STATUS.has(statusCode) && location) {
+            res.resume()
+            if (redirects >= MAX_REDIRECTS) {
+              reject(new OpenCLIError(`Too many redirects (>${MAX_REDIRECTS})`, { code: 'too_many_redirects', status: statusCode }))
+              return
+            }
+            let next: URL
+            try {
+              next = new URL(location, url)
+            } catch {
+              reject(new OpenCLIError(`Invalid redirect: ${location}`, { code: 'bad_redirect' }))
+              return
+            }
+            if (next.protocol !== 'http:' && next.protocol !== 'https:') {
+              reject(new OpenCLIError(`Unsupported redirect protocol: ${next.protocol}`, { code: 'bad_redirect' }))
+              return
+            }
+            const nextHeaders = { ...headers }
+            if (next.host.toLowerCase() !== url.host.toLowerCase()) {
+              delete nextHeaders.Authorization
+            }
+            const nextBody = statusCode === 303 ? undefined : body
+            if (statusCode === 303) nextHeaders['Content-Length'] = '0'
+            resolve(this.request(next, nextHeaders, nextBody, redirects + 1))
+            return
+          }
+          const chunks: Buffer[] = []
+          res.on('data', (chunk: Buffer) => chunks.push(chunk))
+          res.on('end', () => resolve({ statusCode, headers: res.headers, body: Buffer.concat(chunks) }))
+        },
+      )
+      req.setTimeout(this.timeoutMs, () => {
+        req.destroy(new OpenCLIError(`OpenCLI request timed out (${this.timeoutMs}ms)`, { code: 'timeout' }))
+      })
+      req.on('error', (error) => {
+        if (error instanceof OpenCLIError) reject(error)
+        else reject(new OpenCLIError(`Cannot connect to NAS: ${error.message}`, { code: 'network', cause: error }))
+      })
+      req.end(body)
+    })
+  }
+}
+
+export { detectUgreenlinkId, normalizeEndpoint, resolveEndpoint }

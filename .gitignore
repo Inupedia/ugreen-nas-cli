@@ -4,3 +4,15 @@
 node_modules/
 dist/
 coverage/
+*.tsbuildinfo
+.turbo/
+.DS_Store
+*.log
+.tmp/
+.temp/
+packages/*/node_modules/
+test-results/
+reports/live/
+.tls-pins.json
+*.pem
+*.key
