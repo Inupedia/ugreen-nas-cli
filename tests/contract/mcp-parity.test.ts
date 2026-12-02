@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { UgreenNasClient } from '../../packages/sdk/src/index.js'
 import {
   MCP_PARITY,
   MCP_PARITY_COUNTS,
@@ -40,6 +41,19 @@ describe('MCP catalog parity data', () => {
       expect(entry!.sdkPath, `${id} should map to an SDK method`).toBeTruthy()
       expect(entry!.status).not.toBe('missing')
     }
+  })
+
+  it('resolves every implemented mapping to a callable SDK method', () => {
+    const client = new UgreenNasClient({ endpoint: 'https://localhost:9443', token: 'fixture' })
+    try {
+      for (const { id, sdkPath, status } of MCP_PARITY) {
+        if (status !== 'implemented') continue
+        expect(sdkPath, id).toBeTruthy()
+        const [group, method] = sdkPath!.split('.')
+        const api = group === 'client' ? client : Reflect.get(client, group!)
+        expect(api && Reflect.get(api, method!), `${id} → ${sdkPath}`).toBeTypeOf('function')
+      }
+    } finally { client.close() }
   })
 
   it('summary counts match entries', () => {
