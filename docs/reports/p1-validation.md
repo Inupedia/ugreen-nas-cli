@@ -13,7 +13,7 @@ Set `UGREEN_UNC_PATH` if the official CLI is outside PATH. Both arms check devic
 
 Set `UGREEN_BENCH_OUTPUT` to save a JSON snapshot after each phase. A request batch that reaches its time limit reports the number of requests it did not attempt. Use `--transfer-only` with `UGREEN_BENCH_FILE_BYTES` to repeat just the file phase.
 
-The optional file comparison creates random data and uses one uniquely named fixture directory under the NAS account's personal storage. It runs verified uploads and downloads to separate paths, checks file size and SHA-256, then removes that directory. Upload timing includes the hash pass. Each transfer includes process startup. Peak RSS includes the SDK's Node process or the official CLI process. The unc process is sampled every 100 ms on systems with `ps`; Windows reports unc RSS as unavailable. The report includes timestamp, device model, firmware, host platform and tool versions.
+The optional file comparison creates random data and uses one uniquely named fixture directory under the NAS account's personal storage. It runs verified uploads and downloads to separate paths, checks file size and SHA-256, then removes that directory. Upload timing includes the hash pass. Each transfer includes process startup. Downloads use SDK `downloadTo` and the official `unc file download` command. Peak RSS includes the SDK's Node process or the official CLI process. The unc process is sampled every 100 ms on systems with `ps`; Windows reports unc RSS as unavailable. The report includes timestamp, device model, firmware, host platform and tool versions.
 
 ### DXP4800, UGOS Pro 1.22.1.0022, UGREENlink
 
@@ -28,7 +28,9 @@ The optional file comparison creates random data and uses one uniquely named fix
 
 Both transfers matched the source byte count and SHA-256. The concurrent phase was affected by a UGREENlink interruption. The SDK recorded 24 network errors, and unc recorded 29 exits with code 1. These samples describe the observed run. The two-minute stability sample is a short probe and does not establish long-duration availability.
 
-See [the raw benchmark measurements](unc-benchmark-latest.json).
+In the request-only repeat, the SDK completed 100/100 sequential requests and unc completed 97/100. At concurrency four neither arm got a successful response. The SDK timed out 36 requests at its client deadline and left 64 unattempted. unc exited with code 1 for 80 requests and left 20 unattempted. Two interrupted runs are insufficient for a reliable throughput ranking at concurrency four on this route.
+
+See [the first run](unc-benchmark-latest.json) and [the request-only repeat](unc-benchmark-concurrency-repeat.json).
 
 ## NAS model and firmware coverage
 

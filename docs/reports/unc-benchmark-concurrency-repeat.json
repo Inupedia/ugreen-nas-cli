@@ -1,0 +1,93 @@
+{
+  "when": "2026-12-02T01:27:00.737Z",
+  "device": {
+    "model": "DXP4800",
+    "firmware": "1.22.1.0022"
+  },
+  "transport": "UGREENlink",
+  "host": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "node": "v22.22.2"
+  },
+  "sdk": "0.2.2",
+  "unc": "0.1.61",
+  "single": {
+    "sdk": {
+      "requests": 1,
+      "unattempted": 0,
+      "concurrency": 1,
+      "successes": 1,
+      "failures": {},
+      "elapsedSeconds": 0.069,
+      "requestsPerSecond": 14.4,
+      "p50Ms": 69.37,
+      "p95Ms": 69.37
+    },
+    "unc": {
+      "requests": 1,
+      "unattempted": 0,
+      "concurrency": 1,
+      "successes": 1,
+      "failures": {},
+      "elapsedSeconds": 0.305,
+      "requestsPerSecond": 3.28,
+      "p50Ms": 304.86,
+      "p95Ms": 304.86
+    }
+  },
+  "serial": {
+    "sdk": {
+      "requests": 100,
+      "unattempted": 0,
+      "concurrency": 1,
+      "successes": 100,
+      "failures": {},
+      "elapsedSeconds": 7.669,
+      "requestsPerSecond": 13.04,
+      "p50Ms": 75.5,
+      "p95Ms": 85.74
+    },
+    "unc": {
+      "requests": 100,
+      "unattempted": 0,
+      "concurrency": 1,
+      "successes": 97,
+      "failures": {
+        "1": 3
+      },
+      "elapsedSeconds": 48.889,
+      "requestsPerSecond": 1.98,
+      "p50Ms": 293.97,
+      "p95Ms": 316.98
+    }
+  },
+  "concurrent": {
+    "unc": {
+      "requests": 100,
+      "unattempted": 20,
+      "concurrency": 4,
+      "successes": 0,
+      "failures": {
+        "1": 80
+      },
+      "elapsedSeconds": 100.685,
+      "requestsPerSecond": 0,
+      "p50Ms": null,
+      "p95Ms": null
+    },
+    "sdk": {
+      "requests": 100,
+      "unattempted": 64,
+      "concurrency": 4,
+      "successes": 0,
+      "failures": {
+        "aborted": 36
+      },
+      "elapsedSeconds": 108.05,
+      "requestsPerSecond": 0,
+      "p50Ms": null,
+      "p95Ms": null
+    }
+  }
+}
