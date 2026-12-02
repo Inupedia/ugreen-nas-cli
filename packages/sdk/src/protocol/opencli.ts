@@ -816,13 +816,16 @@ export class OpenCLIClient extends EventEmitter {
           rejectUnauthorized: this.rejectUnauthorized,
           signal,
           lookup: timings
-            ? (hostname: string, options: LookupOptions, callback: (err: NodeJS.ErrnoException | null, address: string, family: number) => void) => {
+            ? (hostname: string, options: LookupOptions, callback: (err: NodeJS.ErrnoException | null, address: string | import('node:dns').LookupAddress[], family: number) => void) => {
                 const started = performance.now()
-                dnsLookupCb(hostname, { ...options, all: false }, (err, address, family) => {
+                dnsLookupCb(hostname, options, (err, address, family) => {
                   timings.dnsMs = (timings.dnsMs ?? 0) + (performance.now() - started)
-                  const resolved = typeof address === 'string' ? address : ''
-                  if (!err && resolved) timings.address = resolved
-                  callback(err, resolved, typeof family === 'number' ? family : 0)
+                  if (!err && typeof address === 'string' && address) timings.address = address
+                  else if (!err && Array.isArray(address)) {
+                    const first = address.find((item) => item && typeof item.address === 'string')
+                    if (first) timings.address = first.address
+                  }
+                  callback(err, address, typeof family === 'number' ? family : 4)
                 })
               }
             : undefined,

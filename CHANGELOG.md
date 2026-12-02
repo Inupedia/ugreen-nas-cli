@@ -7,6 +7,8 @@
 - A UGREENlink client halves its in-flight limit after two consecutive `network` or `timeout` errors and steps it back after successes. The request timeout is unchanged
 - Optional `request:start`, `request:complete`, `request:retry`, `relay:refresh`, and `transport:error` events report timing and error class without tokens or request bodies
 - File downloads decode protobuf bytes in place. `downloadTo` and `uploadFrom` accept `chunkBytes`
+- `withRpcSignal(signal, run)` binds an AbortSignal to domain calls that do not take a signal argument, so an MCP cancellation aborts the OpenCLI request
+- DNS timing keeps Node's `lookup` `all` option. Forcing a single address made HTTPS report `Invalid IP address: undefined`
 
 ### Tests
 - The benchmark passes its concurrency into the client, alternates SDK, this CLI, and official unc, and records failure rate, timeout rate, relay changes, and idle-versus-added memory

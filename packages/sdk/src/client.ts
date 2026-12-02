@@ -16,6 +16,7 @@ import { OpenCLIError } from './errors.js'
 import type { RpcInput, RpcMethodName, RpcOutput, RpcResult, RpcServiceName } from './generated/catalog-types.js'
 import { RPC_METHODS, type RpcMethod } from './generated/methods.js'
 import { socketForService } from './rpc.js'
+import { inheritSignal } from './protocol/call-context.js'
 import { isReplayableRead } from './rpc-semantics.js'
 import { classifyProbe, type CapabilityState } from './capabilities.js'
 
@@ -139,7 +140,7 @@ export class UgreenNasClient {
       throw new OpenCLIError(`No socket mapping for ${service}. Pass socketId.`, { code: 'unknown_socket' })
     }
     if (spec.serverStreaming || spec.clientStreaming) {
-      return this.callStream(socketId, service, method, request, options.timeoutMs, undefined, options.signal)
+      return this.callStream(socketId, service, method, request, options.timeoutMs, undefined, inheritSignal(options.signal))
     }
     return this.call(socketId, service, method, request, options)
   }
@@ -157,7 +158,7 @@ export class UgreenNasClient {
       method,
       request,
       catalog: this.catalog,
-      signal: options.signal,
+      signal: inheritSignal(options.signal),
       idempotent: options.idempotent ?? isReplayableRead(service, method),
       retry: options.retry ?? this.defaultRetry,
       bytes: options.bytes,
@@ -182,7 +183,7 @@ export class UgreenNasClient {
       catalog: this.catalog,
       timeoutMs,
       moreRequests,
-      signal,
+      signal: inheritSignal(signal),
     })
   }
 
@@ -201,7 +202,7 @@ export class UgreenNasClient {
       catalog: this.catalog,
       timeoutMs: options.timeoutMs,
       moreRequests: options.moreRequests,
-      signal: options.signal,
+      signal: inheritSignal(options.signal),
     })
   }
 

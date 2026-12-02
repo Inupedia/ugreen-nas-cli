@@ -21,6 +21,7 @@ export { encodeMessage, decodeMessage, methodSchema } from './protocol/protobuf.
 export { loadCatalog, resetCatalogCache } from './catalog/index.js'
 export type { ProtoCatalog, ProtoField, ProtoMessage, ProtoMethod, ProtoService } from './catalog/types.js'
 export { OpenCLIError } from './errors.js'
+export { withRpcSignal } from './protocol/call-context.js'
 export { SDK_VERSION, SDK_USER_AGENT } from './version.js'
 export { requireConfirmation, localPlan, asServerDryRun, type RiskLevel, type MutationOptions } from './safety.js'
 export { classifyProbe, type CapabilityState } from './capabilities.js'
