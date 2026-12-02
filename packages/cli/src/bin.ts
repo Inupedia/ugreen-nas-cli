@@ -12,7 +12,10 @@ import { registerNetworkCommands } from './commands/network.js'
 import { registerSearchCommands } from './commands/search.js'
 import { registerStorageCommands } from './commands/storage.js'
 import { registerSystemCommands } from './commands/system.js'
+import { registerMcpCommand } from './commands/mcp.js'
 import { registerTaskCommands } from './commands/task.js'
+import { isUncCompatArgv } from './unc-compat/args.js'
+import { runUncCompat } from './unc-compat/run.js'
 
 const program = new Command()
 
@@ -34,8 +37,11 @@ registerDockerCommands(program)
 registerAppCommands(program)
 registerDownloadCommands(program)
 registerNetworkCommands(program)
+registerMcpCommand(program)
 
-program.parseAsync(process.argv).catch((error) => {
+const args = process.argv.slice(2)
+const pending = isUncCompatArgv(args) ? runUncCompat(args) : program.parseAsync(process.argv)
+pending.catch((error) => {
   const message = error instanceof Error ? error.message : String(error)
   console.error(redactSecrets(message))
   process.exit(1)

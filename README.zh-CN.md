@@ -11,7 +11,7 @@
 
 ## 状态
 
-`0.2.2` — 已原生实现 OpenCLI，默认真书校验 TLS，危险操作需要确认，高层 API 使用生成的消息类型，并支持流式文件传输和 UGREENlink 重新解析。可在**不安装官方 unc** 的情况下连接真实 NAS。npm 上目前是 `0.2.0`。当前源码还没有发包，下一次 tag 走 Trusted Publishing。
+`0.2.2` 已发布到 npm。当前源码的 CLI 也能接受官方 `unc` 的参数形式（`--format=json`、`ctl os identity`、`taskmgr overview`）。ugreen-nas-mcp 默认在进程内调用 SDK，只有显式指定时才用官方 `unc` 兜底。`0.2.2` tag 之后的提交还没有单独的 npm 版本。
 
 目前的真机记录只有 DXP4800、UGOS Pro 1.22.1.0022、UGREENlink 这一组，不能写成全型号兼容。ugreen-nas-mcp 目录 **88/88** 已映射到 SDK+CLI。这是命令映射。88 项网关行为测试留在 `ugreen-nas-mcp`，用 `node scripts/mcp-behavior.mjs` 运行，不在这里再写一份。性能和兼容性报告除了版本号，还会带上 git commit。详见[功能覆盖矩阵](./docs/reports/coverage-matrix.md)、[路线图](./docs/roadmap.md)与[遗留问题](./docs/reports/remaining-issues.md)。
 
