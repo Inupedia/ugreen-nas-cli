@@ -23,6 +23,17 @@ function toBuffer(data: string | Buffer): Buffer {
   return Buffer.isBuffer(data) ? data : Buffer.from(data, 'utf8')
 }
 
+function fileBytes(data: unknown): Buffer {
+  if (Buffer.isBuffer(data)) return data
+  if (typeof data === 'string' && data.length > 0) return Buffer.from(data, 'base64')
+  return Buffer.alloc(0)
+}
+
+function readChunkBytes(value: number | undefined, fallback: number): number {
+  if (!Number.isFinite(value) || (value as number) < 16 * 1024) return fallback
+  return Math.min(Math.floor(value as number), 1024 * 1024)
+}
+
 type FileSnapshot = { size: number; mtimeMs: number; ino: number }
 
 function snapshotOf(info: { size: number; mtimeMs: number; ino: number }): FileSnapshot {
@@ -133,7 +144,7 @@ export class FileApi extends ApiBase {
     return this.client.call(SOCKET.FILE, FS, 'CategoryOrFileDirList', request)
   }
 
-  read(path: string, options: { offset?: number | string; length?: number | string; signal?: AbortSignal; retry?: number } = {}) {
+  read(path: string, options: { offset?: number | string; length?: number | string; signal?: AbortSignal; retry?: number; bytes?: 'base64' | 'buffer' } = {}) {
     return this.client.call(
       SOCKET.FILE,
       FS,
@@ -144,7 +155,7 @@ export class FileApi extends ApiBase {
         length: options.length ?? 65536,
         is_dry_run: false,
       },
-      { signal: options.signal, retry: options.retry },
+      { signal: options.signal, retry: options.retry, bytes: options.bytes },
     )
   }
 
@@ -167,7 +178,11 @@ export class FileApi extends ApiBase {
     return Buffer.concat(chunks)
   }
 
-  /** Page a file in bounded chunks. Each yielded buffer is one read, not the whole file. */
+  /**
+   * Page a file in bounded chunks. Each yielded buffer is one read, not the whole file.
+   * ReadFile and DownloadFile both return protobuf bytes. The catalog has no raw octet-stream download,
+   * so this path decodes those bytes directly instead of turning them into base64 and back.
+   */
   async *downloadStream(
     path: string,
     options: { length?: number; signal?: AbortSignal; onProgress?: (progress: { transferred: number }) => void } = {},
@@ -176,8 +191,8 @@ export class FileApi extends ApiBase {
     let offset = 0
     for (;;) {
       checkDownloadAbort(options.signal)
-      const chunk = await this.read(path, { offset, length, signal: options.signal, retry: 2 })
-      const data = chunk.data ? Buffer.from(String(chunk.data), 'base64') : Buffer.alloc(0)
+      const chunk = await this.read(path, { offset, length, signal: options.signal, retry: 2, bytes: 'buffer' })
+      const data = fileBytes(chunk.data)
       if (data.length > 0) {
         yield data
         offset += data.length
@@ -202,6 +217,7 @@ export class FileApi extends ApiBase {
       onProgress?: (progress: { transferred: number }) => void
       overwrite?: boolean
       keepPartial?: boolean
+      chunkBytes?: number
     } = {},
   ): Promise<{ bytes: number; path: string }> {
     checkDownloadAbort(options.signal)
@@ -216,7 +232,7 @@ export class FileApi extends ApiBase {
       await handle.close()
     }
     try {
-      for await (const chunk of this.downloadStream(remotePath, options)) {
+      for await (const chunk of this.downloadStream(remotePath, { ...options, length: options.chunkBytes })) {
         await writeAll(handle, chunk)
         bytes += chunk.length
       }
@@ -576,15 +592,17 @@ export class FileApi extends ApiBase {
       onProgress?: (progress: { transferred: number }) => void
       /** Runs after the hash pass and before the body is opened. */
       onBeforeBody?: () => void | Promise<void>
+      chunkBytes?: number
     } & MutationOptions = {},
   ) {
     if (options.signal?.aborted) throw new OpenCLIError('The upload was aborted', { code: 'aborted' })
+    const highWaterMark = readChunkBytes(options.chunkBytes, 64 * 1024)
     const before = snapshotOf(await stat(localPath))
     let sha256: Buffer | undefined
     if (options.verify !== false) {
       const hash = createHash('sha256')
       try {
-        await pipeline(createReadStream(localPath, { highWaterMark: 64 * 1024 }), hash, { signal: options.signal })
+        await pipeline(createReadStream(localPath, { highWaterMark }), hash, { signal: options.signal })
       } catch (error) {
         if (options.signal?.aborted || (error as { name?: string }).name === 'AbortError') {
           throw new OpenCLIError('The upload was aborted', { code: 'aborted', cause: error })
@@ -598,7 +616,7 @@ export class FileApi extends ApiBase {
     if (!sameSnapshot(before, after)) {
       throw new OpenCLIError('The local file changed while it was being read for upload', { code: 'file_changed' })
     }
-    const body = createReadStream(localPath, { highWaterMark: 64 * 1024 })
+    const body = createReadStream(localPath, { highWaterMark })
     try {
       return await this.uploadStream(remotePath, body, before.size, { ...options, sha256 })
     } catch (error) {

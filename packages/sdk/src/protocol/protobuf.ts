@@ -46,6 +46,9 @@ const NUMERIC = new Set([
 
 const cleanType = (name: string | undefined): string => String(name || '').replace(/^\.+/, '')
 
+export type DecodeBytes = 'base64' | 'buffer'
+export type DecodeOptions = { bytes?: DecodeBytes }
+
 function writeVarint(value: bigint | number): Buffer {
   let v = BigInt(value)
   if (v < 0n) v = BigInt.asUintN(64, v)
@@ -275,13 +278,16 @@ function decodeScalar(
   field: ProtoField,
   reader: Reader,
   wireType: number,
+  options?: DecodeOptions,
 ): unknown {
   const type = field.type
   switch (type) {
     case 'STRING':
       return reader.bytes().toString('utf8')
-    case 'BYTES':
-      return reader.bytes().toString('base64')
+    case 'BYTES': {
+      const raw = reader.bytes()
+      return options?.bytes === 'buffer' ? raw : raw.toString('base64')
+    }
     case 'BOOL':
       return Boolean(Number(reader.varint()))
     case 'ENUM':
@@ -325,7 +331,7 @@ function decodeScalar(
       return v
     }
     case 'MESSAGE':
-      return decodeMessage(catalog, field.typeName!, reader.bytes())
+      return decodeMessage(catalog, field.typeName!, reader.bytes(), options)
     default:
       throw new Error('protobuf: unsupported field type ' + type)
   }
@@ -335,6 +341,7 @@ export function decodeMessage(
   catalog: ProtoCatalog,
   typeName: string,
   buffer: Buffer | Uint8Array | string,
+  options?: DecodeOptions,
 ): Record<string, unknown> {
   const schema = catalog.messages?.[cleanType(typeName)]
   if (!schema) return {}
@@ -351,7 +358,7 @@ export function decodeMessage(
     }
     const target = catalog.messages?.[cleanType(field.typeName)]
     if (field.repeated && target?.mapEntry) {
-      const entry = decodeMessage(catalog, field.typeName!, reader.bytes())
+      const entry = decodeMessage(catalog, field.typeName!, reader.bytes(), options)
       const map = (out[field.name] ??= {}) as Record<string, unknown>
       map[String(entry.key ?? '')] = entry.value
       continue
@@ -360,10 +367,10 @@ export function decodeMessage(
       const payload = reader.bytes()
       const sub = new Reader(payload)
       const arr = (out[field.name] ??= []) as unknown[]
-      while (!sub.eof) arr.push(decodeScalar(catalog, field, sub, WIRE[field.type]!))
+      while (!sub.eof) arr.push(decodeScalar(catalog, field, sub, WIRE[field.type]!, options))
       continue
     }
-    const value = decodeScalar(catalog, field, reader, wireType)
+    const value = decodeScalar(catalog, field, reader, wireType, options)
     if (field.repeated) {
       const arr = (out[field.name] ??= []) as unknown[]
       arr.push(value)

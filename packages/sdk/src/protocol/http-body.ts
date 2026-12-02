@@ -28,7 +28,7 @@ export function readHttpResponse(res: IncomingMessage, maxBytes = DEFAULT_MAX_RE
       }
       chunks.push(chunk)
     })
-    res.on('end', () => finish(undefined, Buffer.concat(chunks)))
+    res.on('end', () => finish(undefined, chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total)))
     res.on('error', (error) => {
       finish(new OpenCLIError(`OpenCLI response failed: ${error.message}`, { code: 'network', cause: error }))
     })

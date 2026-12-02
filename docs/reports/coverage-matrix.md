@@ -26,6 +26,8 @@ Credentials, tokens, and full hostnames are never recorded here.
 | TLS TOFU | implemented |
 | Redirect auth strip | implemented |
 | Keep-alive | implemented |
+| Relay adaptive concurrency and retry backoff | implemented, unit_ok. Not re-measured on a NAS after commit 74a17c5 |
+| Diagnostic events (`request:*`, `relay:refresh`, `transport:error`) | implemented, unit_ok. Off unless a listener is attached |
 
 ## MCP parity (88 tools)
 
@@ -35,7 +37,9 @@ Credentials, tokens, and full hostnames are never recorded here.
 | partial | 0 |
 | missing | 0 |
 
-Source of truth: `packages/sdk/src/catalog/mcp-parity.ts` + contract tests.
+Source of truth for the mapping: `packages/sdk/src/catalog/mcp-parity.ts` plus contract tests. Gateway behavior stays in `ugreen-nas-mcp/test/catalog-behavior.test.js`.
+
+Live rows below are one DXP4800, UGOS Pro 1.22.1.0022, over UGREENlink. They are not a multi-model matrix.
 
 ## Live evidence (2026-12-01)
 

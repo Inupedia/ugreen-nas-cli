@@ -13,7 +13,7 @@
 
 `0.2.2` — 已原生实现 OpenCLI，默认真书校验 TLS，危险操作需要确认，高层 API 使用生成的消息类型，并支持流式文件传输和 UGREENlink 重新解析。可在**不安装官方 unc** 的情况下连接真实 NAS。npm 上目前是 `0.2.0`。当前源码还没有发包，下一次 tag 走 Trusted Publishing。
 
-ugreen-nas-mcp 目录 **88/88** 已映射到 SDK+CLI。这是命令映射，不是完整兼容性证明。详见[功能覆盖矩阵](./docs/reports/coverage-matrix.md)、[路线图](./docs/roadmap.md)与[遗留问题](./docs/reports/remaining-issues.md)。
+目前的真机记录只有 DXP4800、UGOS Pro 1.22.1.0022、UGREENlink 这一组，不能写成全型号兼容。ugreen-nas-mcp 目录 **88/88** 已映射到 SDK+CLI。这是命令映射。88 项网关行为测试留在 `ugreen-nas-mcp`，用 `node scripts/mcp-behavior.mjs` 运行，不在这里再写一份。性能和兼容性报告除了版本号，还会带上 git commit。详见[功能覆盖矩阵](./docs/reports/coverage-matrix.md)、[路线图](./docs/roadmap.md)与[遗留问题](./docs/reports/remaining-issues.md)。
 
 `--device` 只使用该配置里的设备。环境变量指向另一台 NAS 时返回 `device_mismatch`，不会静默切换。删除、覆盖、移动、停止容器、卸载应用需要 `--yes`。`--dry-run` 仅在 RPC 带 `is_dry_run` 时是服务端预演，否则是本地计划。
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { readFile } from 'node:fs/promises'
 import { parseEnv } from 'node:util'
-import { classifyProbe, SDK_VERSION, UgreenNasClient } from '../packages/sdk/dist/index.js'
+import { assessProbe, classifyProbe, SDK_VERSION, UgreenNasClient } from '../packages/sdk/dist/index.js'
+import { gitCommit } from './report-meta.mjs'
 
 const reads = {
   ctl: ['osUpdateStatus', 'users', 'groups', 'cpuConfig', 'fanConfig', 'beepConfig', 'ledConfig',
@@ -33,16 +34,19 @@ async function check(profile, index) {
         const name = `${group}.${method}`
         try {
           const result = await client[group][method]()
-          probes[name] = result && typeof result === 'object' ? { state: 'supported' } : { state: 'unknown', code: 'unexpected_response' }
+          probes[name] = assessProbe(name, result)
         } catch (error) { probes[name] = failure(error) }
       }
     }
     try {
       const result = await client.file.list(undefined, { root_type: 'ROOT_FOLDER_TYPE_SHARED_FOLDER', limit: 1 })
-      probes['file.list'] = result && typeof result === 'object' ? { state: 'supported' } : { state: 'unknown', code: 'unexpected_response' }
+      probes['file.list'] = assessProbe('file.list', result)
     } catch (error) { probes['file.list'] = failure(error) }
     return { target: index, identity: { state: 'supported', model, firmware },
-      transport: client.status().relay ? 'UGREENlink' : 'direct', probes }
+      transport: client.status().relay ? 'UGREENlink' : 'direct',
+      access: 'authenticated',
+      permission: 'unknown',
+      probes }
   } catch (error) {
     return { target: index, identity: failure(error) }
   } finally { client?.close() }
@@ -67,7 +71,9 @@ async function main() {
   const unknownProbes = targets.reduce((count, target) =>
     count + Object.values(target.probes ?? {}).filter(item => item.state === 'unknown').length, 0)
   const coverageMet = models >= minModels && firmwares >= minFirmwares
-  console.log(JSON.stringify({ when: new Date().toISOString(), sdk: SDK_VERSION, coverage: {
+  const transports = [...new Set(targets.map((target) => target.transport).filter(Boolean))]
+  console.log(JSON.stringify({ when: new Date().toISOString(), commit: gitCommit(), sdk: SDK_VERSION, coverage: {
+    transports, permission: 'Token role is not exposed by the identity API. Authenticated reads are recorded; a role is not inferred.',
     models, firmwares, combinations, minModels, minFirmwares, coverageMet, unknownProbes,
   }, targets }, null, 2))
   if (!coverageMet || unknownProbes || identities.length !== targets.length) process.exitCode = 1

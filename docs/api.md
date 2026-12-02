@@ -17,7 +17,17 @@ const client = new UgreenNasClient({
 })
 
 await client.ping()
+
+client.on('request:start', (event) => console.log(event.queueMs))
+client.on('request:complete', (event) => console.log(event.durationMs, event.dnsMs, event.tlsMs))
+client.on('request:retry', (event) => console.log(event.delayMs))
+client.on('relay:refresh', (event) => console.log(event.previousHost, event.nextHost))
+client.on('transport:error', (event) => console.log(event.code))
 ```
+
+Nothing is written unless you attach a listener. Events contain timing, byte counts, error codes, the relay host, and a resolved address. They do not contain the access token, headers, or request bodies.
+
+`retry: 0` disables automatic retries, including the extra UGREENlink attempt. Deletes, uploads, and other calls that are not in the reviewed read list are never retried. Idempotent retries wait with exponential backoff and jitter. On a UGREENlink connection, two consecutive `network` or `timeout` errors halve the in-flight limit, down to 1. Four later successes raise it by one toward `maxConcurrent`. The per-request timeout is unchanged.
 
 ## Domain modules
 
@@ -48,5 +58,7 @@ Throws `OpenCLIError` with `code`, optional `status`, `requestId`. Never log raw
 ## File transfers
 
 `downloadTo` uses an exclusive same-directory hard link by default. Use `overwrite: true` to explicitly allow replacement. Cancellation is checked immediately before the filesystem publish operation. That operation cannot be interrupted once submitted. A failed restore surfaces `local_restore_failed` with a local `backupPath` for recovery.
+
+`downloadStream` asks `ReadFile` for protobuf `bytes` and keeps that buffer. It does not encode the chunk as base64 and decode it again. `filemgr.Filemgr/DownloadFile` is also a protobuf `bytes` field (`chunk`), not an HTTP octet-stream. Pass `chunkBytes` to `downloadTo` or `uploadFrom` to change the read size. The default download page is 1 MiB and the default upload read is 64 KiB. Compare `idleRssMiB` with `addedRssMiB` in the benchmark before treating Node.js RSS as transfer overhead.
 
 Run the isolated live transfer against a test device with `UGREEN_LARGE_BYTES=1073741824 pnpm test:integration live-large-file`. It checks bytes transferred, SHA-256, sampled memory, and cleanup of the generated test directory. Use the repository's ignored `.env` or exported NAS settings to select the device.

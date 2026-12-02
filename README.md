@@ -13,7 +13,7 @@ Independent open-source **UGREEN NAS SDK** and **CLI**, implementing the UGOS Pr
 
 `0.2.2` — OpenCLI transport, UGREENlink relay refresh, TLS-strict by default, confirmation for destructive calls, typed domain APIs, and streaming file transfer. Usable on a real NAS **without** official `unc`. npm currently serves `0.2.0`. This revision is not published; the next tag uses Trusted Publishing.
 
-Verified live: OS identity, storage, task overview, apps, docker, shared file list, search stream, isolated home-dir write/delete, and unc differential smoke. MCP catalog parity: **88/88 mapped** (SDK+CLI). That count is a command mapping, not a full compatibility proof. See [coverage matrix](./docs/reports/coverage-matrix.md) and [roadmap](./docs/roadmap.md).
+Verified live on one DXP4800 running UGOS Pro 1.22.1.0022 over UGREENlink: OS identity, storage, task overview, apps, docker, shared file list, search stream, isolated home-dir write/delete, and unc differential smoke. That is not a claim that every UGREEN model or firmware is supported. MCP catalog parity: **88/88 mapped** (SDK+CLI). That count is a command mapping. The 88 gateway behavior cases live in `ugreen-nas-mcp` and are run with `node scripts/mcp-behavior.mjs`. Performance and compatibility reports from this revision include the git commit, not only the package version. See [coverage matrix](./docs/reports/coverage-matrix.md) and [roadmap](./docs/roadmap.md).
 
 ## Quick start
 

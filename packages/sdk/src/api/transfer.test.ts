@@ -21,6 +21,15 @@ function fakeClient(handler: (options?: { signal?: AbortSignal }) => Promise<Rec
 }
 
 describe('downloadTo', () => {
+  it('writes a buffer chunk without treating it as base64', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ugreen-down-'))
+    const dest = join(dir, 'out.bin')
+    const file = new FileApi(fakeClient(async () => ({ data: Buffer.from('xyz'), eof: true })))
+    const saved = await file.downloadTo('/remote/out.bin', dest)
+    expect(saved.bytes).toBe(3)
+    expect(readFileSync(dest)).toEqual(Buffer.from('xyz'))
+  })
+
   it('writes a partial file and replaces the destination only after success', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ugreen-down-'))
     const dest = join(dir, 'out.bin')

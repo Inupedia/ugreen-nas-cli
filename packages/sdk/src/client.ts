@@ -1,6 +1,8 @@
 import { loadCatalog } from './catalog/index.js'
 import type { ProtoCatalog } from './catalog/types.js'
+import type { DiagnosticEvent, DiagnosticListenerMap } from './protocol/diagnostics.js'
 import { OpenCLIClient, type OpenCLIClientOptions, unwrapOpenCLIResult } from './protocol/opencli.js'
+import type { DecodeBytes } from './protocol/protobuf.js'
 import { SOCKET } from './sockets.js'
 import { AppApi } from './api/app.js'
 import { CtlApi } from './api/ctl.js'
@@ -19,6 +21,8 @@ import { classifyProbe, type CapabilityState } from './capabilities.js'
 
 export type UgreenNasClientOptions = OpenCLIClientOptions & {
   catalog?: ProtoCatalog
+  /** Default retry count for idempotent reads. `0` disables retries, including the extra relay attempt. */
+  retry?: number
 }
 
 export type RpcCallOptions = {
@@ -27,6 +31,7 @@ export type RpcCallOptions = {
   timeoutMs?: number
   idempotent?: boolean
   retry?: number
+  bytes?: DecodeBytes
 }
 
 type RpcCaller = {
@@ -58,6 +63,7 @@ type TypedRpcOutput<S extends string, M extends string> = S extends RpcServiceNa
 export class UgreenNasClient {
   readonly transport: OpenCLIClient
   readonly catalog: ProtoCatalog
+  private readonly defaultRetry?: number
   readonly file: FileApi
   readonly storage: StorageApi
   readonly task: TaskApi
@@ -83,6 +89,17 @@ export class UgreenNasClient {
     this.transport.close()
   }
 
+  /** Diagnostic events are silent unless a listener is attached. They omit tokens and request bodies. */
+  on<K extends DiagnosticEvent>(event: K, listener: DiagnosticListenerMap[K]): this {
+    this.transport.on(event, listener as (...args: unknown[]) => void)
+    return this
+  }
+
+  off<K extends DiagnosticEvent>(event: K, listener: DiagnosticListenerMap[K]): this {
+    this.transport.off(event, listener as (...args: unknown[]) => void)
+    return this
+  }
+
   status() {
     return this.transport.status()
   }
@@ -96,6 +113,7 @@ export class UgreenNasClient {
 
   constructor(options: UgreenNasClientOptions) {
     this.catalog = options.catalog ?? loadCatalog()
+    this.defaultRetry = options.retry
     this.transport = new OpenCLIClient(options)
     this.file = new FileApi(this)
     this.storage = new StorageApi(this)
@@ -131,7 +149,7 @@ export class UgreenNasClient {
     service: S,
     method: M,
     request: Record<string, unknown> = {},
-    options: { signal?: AbortSignal; idempotent?: boolean; retry?: number } = {},
+    options: { signal?: AbortSignal; idempotent?: boolean; retry?: number; bytes?: DecodeBytes } = {},
   ): Promise<TypedRpcOutput<S, M>> {
     const result = await this.transport.call({
       socketId,
@@ -141,7 +159,8 @@ export class UgreenNasClient {
       catalog: this.catalog,
       signal: options.signal,
       idempotent: options.idempotent ?? isReplayableRead(service, method),
-      retry: options.retry,
+      retry: options.retry ?? this.defaultRetry,
+      bytes: options.bytes,
     })
     return unwrapOpenCLIResult(result) as TypedRpcOutput<S, M>
   }

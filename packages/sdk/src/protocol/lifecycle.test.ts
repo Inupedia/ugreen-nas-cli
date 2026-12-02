@@ -316,4 +316,120 @@ describe('connection lifecycle', () => {
       client.close()
     }
   })
+
+  it('does not retry a non-idempotent network failure or an explicit retry of zero', async () => {
+    let hits = 0
+    const server = http.createServer((req, res) => {
+      hits += 1
+      req.resume()
+      res.destroy()
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as { port: number }
+    const client = new OpenCLIClient({
+      endpoint: `http://127.0.0.1:${port}`,
+      token: 'ugpoa_v1.test.secret',
+      allowInsecureHttp: true,
+      timeoutMs: 2_000,
+    })
+    try {
+      await expect(client.call({
+        socketId: 's', service: 'demo.Svc', method: 'Echo', request: {}, catalog, retry: 5,
+      })).rejects.toMatchObject({ code: 'network' })
+      expect(hits).toBe(1)
+      hits = 0
+      await expect(client.call({
+        socketId: 's', service: 'demo.Svc', method: 'Echo', request: {}, catalog, idempotent: true, retry: 0,
+      })).rejects.toMatchObject({ code: 'network' })
+      expect(hits).toBe(1)
+    } finally {
+      client.close()
+      await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    }
+  })
+
+  it('emits redacted diagnostics and backs off an idempotent relay retry', async () => {
+    let hits = 0
+    const server = http.createServer((req, res) => {
+      hits += 1
+      req.resume()
+      if (hits === 1) {
+        res.destroy()
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/x-protobuf', 'x-grpc-code': '0' })
+      res.end(payload())
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as { port: number }
+    const token = 'ugpoa_v1.test.secret'
+    const client = new UgreenNasClient({
+      endpoint: `http://127.0.0.1:${port}`,
+      token,
+      allowInsecureHttp: true,
+      timeoutMs: 2_000,
+    })
+    ;(client.transport as unknown as { relay: boolean }).relay = true
+    const seen: string[] = []
+    client.on('request:start', (event) => seen.push(JSON.stringify(event)))
+    client.on('request:retry', (event) => seen.push(JSON.stringify(event)))
+    client.on('request:complete', (event) => seen.push(JSON.stringify(event)))
+    client.on('relay:refresh', (event) => seen.push(JSON.stringify(event)))
+    client.on('transport:error', (event) => seen.push(JSON.stringify(event)))
+    try {
+      await client.transport.call({
+        socketId: 's', service: 'demo.Svc', method: 'Echo', request: {}, catalog, idempotent: true,
+      })
+      expect(hits).toBe(2)
+      expect(seen.some((line) => line.includes('"attempt":1'))).toBe(true)
+      expect(seen.some((line) => line.includes('relay:refresh') || line.includes('"reason":"transport"'))).toBe(true)
+      expect(seen.join('\n')).not.toContain(token)
+    } finally {
+      client.close()
+      await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    }
+  })
+
+  it('lowers relay concurrency after consecutive transport errors', async () => {
+    let fail = true
+    let open = 0
+    let max = 0
+    const server = http.createServer((req, res) => {
+      open += 1
+      max = Math.max(max, open)
+      req.resume()
+      if (fail) {
+        open -= 1
+        res.destroy()
+        return
+      }
+      setTimeout(() => {
+        open -= 1
+        res.writeHead(200, { 'content-type': 'application/x-protobuf', 'x-grpc-code': '0' })
+        res.end(payload())
+      }, 50)
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as { port: number }
+    const client = new OpenCLIClient({
+      endpoint: `http://127.0.0.1:${port}`,
+      token: 'ugpoa_v1.test.secret',
+      allowInsecureHttp: true,
+      maxConcurrent: 4,
+      timeoutMs: 2_000,
+    })
+    ;(client as unknown as { relay: boolean }).relay = true
+    const call = () => client.call({ socketId: 's', service: 'demo.Svc', method: 'Echo', request: {}, catalog })
+    try {
+      await Promise.all([call(), call(), call(), call()].map((pending) => pending.catch(() => undefined)))
+      expect(client.status().effectiveConcurrency).toBe(1)
+      fail = false
+      max = 0
+      await Promise.all([call(), call(), call(), call()])
+      expect(max).toBe(1)
+    } finally {
+      client.close()
+      await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    }
+  })
 })

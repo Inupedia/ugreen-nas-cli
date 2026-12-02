@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### SDK
+- Idempotent retries wait with exponential backoff and jitter. `retry: 0` disables retries, including the extra UGREENlink attempt. Calls that are not reviewed reads are still not retried
+- A UGREENlink client halves its in-flight limit after two consecutive `network` or `timeout` errors and steps it back after successes. The request timeout is unchanged
+- Optional `request:start`, `request:complete`, `request:retry`, `relay:refresh`, and `transport:error` events report timing and error class without tokens or request bodies
+- File downloads decode protobuf bytes in place. `downloadTo` and `uploadFrom` accept `chunkBytes`
+
+### Tests
+- The benchmark passes its concurrency into the client, alternates SDK, this CLI, and official unc, and records failure rate, timeout rate, relay changes, and idle-versus-added memory
+- NAS compatibility probes check storage, file list, Docker, CPU, memory, and interface shape. An empty object is not treated as support
+- `node scripts/mcp-behavior.mjs` runs the 88 gateway behavior tests from `ugreen-nas-mcp` instead of copying them
+
 ## 0.2.2 — 2026-12-01
 
 ### SDK

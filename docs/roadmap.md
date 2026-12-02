@@ -20,8 +20,9 @@ Landed:
 
 Still open:
 
-- Configure npm Trusted Publishing for both packages with the `Inupedia/ugreen-nas-cli` repository, `release.yml` workflow, and `npm-publish` environment. The tagged release verifies installation from the public registry.
-- The 88-command matrix is still a mapping. Differential coverage is four read-only cases
+- Configure npm Trusted Publishing for both packages with the `Inupedia/ugreen-nas-cli` repository, `release.yml` workflow, and `npm-publish` environment. After a public publish, `node scripts/verify-pack.mjs --registry` installs both exact versions into an empty npm cache.
+- The 88-command matrix is still a mapping. Gateway behavior for those 88 tools stays in `ugreen-nas-mcp/test/catalog-behavior.test.js`; this repo runs that file instead of copying it. A live SDK `run()` implementation belongs beside `createUnc()` in the MCP repo.
+- Live concurrency samples are still the two UGREENlink runs recorded at commit `74a17c5`. The client now backs off idempotent retries, lowers relay concurrency after consecutive transport errors, and can emit diagnostic events. Those mechanisms are unit-tested. They have not been re-measured on a NAS.
 - MCP adapter module
 
 ## 0.2.1 (landed)

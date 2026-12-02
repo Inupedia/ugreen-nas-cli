@@ -46,4 +46,17 @@ describe('protobuf codec', () => {
   it('fails fast on unknown message', () => {
     expect(() => encodeMessage(catalog, 'demo.Missing', {})).toThrow(/unknown message/)
   })
+
+  it('returns bytes as a buffer without a base64 copy', () => {
+    const bytesCatalog: ProtoCatalog = {
+      messages: { 'demo.Blob': { fields: [{ name: 'data', number: 1, type: 'BYTES' }] } },
+      enums: {},
+    }
+    const raw = Buffer.from([1, 2, 3, 255])
+    const encoded = encodeMessage(bytesCatalog, 'demo.Blob', { data: raw })
+    expect(decodeMessage(bytesCatalog, 'demo.Blob', encoded).data).toBe(raw.toString('base64'))
+    const decoded = decodeMessage(bytesCatalog, 'demo.Blob', encoded, { bytes: 'buffer' }).data
+    expect(Buffer.isBuffer(decoded)).toBe(true)
+    expect(Buffer.compare(decoded as Buffer, raw)).toBe(0)
+  })
 })

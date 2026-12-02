@@ -1,5 +1,15 @@
 export { UgreenNasClient, SOCKET, type UgreenNasClientOptions } from './client.js'
-export { OpenCLIClient, unwrapOpenCLIResult, type OpenCLIClientOptions, type CallOptions, type CallResult } from './protocol/opencli.js'
+export { OpenCLIClient, unwrapOpenCLIResult, endpointHost, type OpenCLIClientOptions, type CallOptions, type CallResult } from './protocol/opencli.js'
+export type {
+  DiagnosticEvent,
+  DiagnosticListenerMap,
+  RelayRefreshEvent,
+  RequestCompleteEvent,
+  RequestRetryEvent,
+  RequestStartEvent,
+  TransportErrorEvent,
+} from './protocol/diagnostics.js'
+export { assessProbe, type ProbeVerdict } from './probe-shape.js'
 export {
   normalizeEndpoint,
   detectUgreenlinkId,

@@ -1,21 +1,32 @@
 # SDK and MCP integration validation
 
+Checked-in live samples below were produced at commit `74a17c5`. Later benchmark and compatibility JSON files include `commit` as well as `sdk`.
+
 ## SDK versus official unc
 
-Build the SDK and run the benchmark against a NAS configured by an ignored environment file. The default exercises device identity with one measured request, 100 sequential requests and another 100 at concurrency four. Each arm also runs a read probe at most once per second for two minutes. Set `UGREEN_BENCH_STABILITY_SECONDS` for longer runs.
+Build the SDK and run the benchmark against a NAS configured by an ignored environment file. The comparison uses one request deadline (`UGREEN_BENCH_TIMEOUT_MS`, default 10 seconds) and disables SDK retries (`retry: 0`), matching official unc, which does not retry. The SDK client is constructed with `maxConcurrent` equal to the test concurrency.
+
+The report has three surfaces: `sdk` is the in-process client and reuses its connection; `cli` is this repository's CLI and starts a process per request; `unc` is the official CLI and also starts a process per request. A cold request uses a new SDK client. Warmed rounds then alternate which surface runs first. `UGREEN_BENCH_ROUNDS` defaults to 2.
 
 ```sh
 pnpm build
-UGREEN_BENCH_FILE_BYTES=268435456 node --env-file=.env scripts/benchmark-unc.mjs
+UGREEN_BENCH_SWEEP=1,2,4,8,16 UGREEN_BENCH_SWEEP_COUNT=8 \
+  UGREEN_BENCH_FILE_SET=268435456,1073741824,4294967296 \
+  UGREEN_BENCH_CHUNK_BYTES=65536 \
+  node --env-file=.env scripts/benchmark-unc.mjs
 ```
 
-Set `UGREEN_UNC_PATH` if the official CLI is outside PATH. Both arms check device identity before timing. The SDK reuses one client for requests. `unc` launches one process per request, so its reported latency includes process startup. The single request is measured after that identity check. Each arm runs separately. Sequential and concurrent batches report successful requests per second, p50 and p95, failures, and wall time.
+Run that once against a LAN URL and once against a UGREENlink id. `sweep` is the concurrency ladder. `fullConnect` is recorded only for a relay: the SDK looks the id up again, while unc and this CLI keep the already resolved address. `diagnostics` lists relay host changes and the median DNS, TLS, and queue times. File rows include `idleRssMiB` and `addedRssMiB` for the SDK child. Node.js RSS is not expected to match the official process. The useful check is whether added memory grows with the file size. `UGREEN_BENCH_FILE_SET` accepts 256 MiB, 1 GiB, and 4 GiB sizes. Omit it to keep the single `UGREEN_BENCH_FILE_BYTES` transfer.
 
-Set `UGREEN_BENCH_OUTPUT` to save a JSON snapshot after each phase. A request batch that reaches its time limit reports the number of requests it did not attempt. Use `--transfer-only` with `UGREEN_BENCH_FILE_BYTES` to repeat just the file phase.
+The default without those variables still runs identity, directory, Docker, storage, and CPU samples, then the optional file size. Set `UGREEN_BENCH_STABILITY_SECONDS=0` to skip the timed probe.
+
+Set `UGREEN_UNC_PATH` if the official CLI is outside PATH. SDK and unc must report the same model and firmware before timing starts. `unc` and this CLI include process startup in their latency. The SDK sample does not. Batches report successes, failure rate, timeout rate, p50, p95, and wall time. Set `UGREEN_BENCH_OUTPUT` to save JSON after each phase. Use `--transfer-only` with `UGREEN_BENCH_FILE_BYTES` to repeat just the file phase.
 
 The optional file comparison creates random data and uses one uniquely named fixture directory under the NAS account's personal storage. It runs verified uploads and downloads to separate paths, checks file size and SHA-256, then removes that directory. Upload timing includes the hash pass. Each transfer includes process startup. Downloads use SDK `downloadTo` and the official `unc file download` command. Peak RSS includes the SDK's Node process or the official CLI process. The unc process is sampled every 100 ms on systems with `ps`; Windows reports unc RSS as unavailable. The report includes timestamp, device model, firmware, host platform and tool versions.
 
-### DXP4800, UGOS Pro 1.22.1.0022, UGREENlink
+### DXP4800, UGOS Pro 1.22.1.0022, UGREENlink, commit 74a17c5
+
+These numbers are the previous harness. They are not a rerun of the fairness and memory changes above.
 
 | Measurement | SDK 0.2.2 | Official unc 0.1.61 |
 | --- | ---: | ---: |
@@ -41,8 +52,8 @@ UGREEN_MATRIX_MIN_MODELS=2 UGREEN_MATRIX_MIN_FIRMWARES=2 \
   node scripts/verify-nas-matrix.mjs /path/to/nas-a.env /path/to/nas-b.env
 ```
 
-The current [live report](nas-compatibility-latest.json) covers one DXP4800 running UGOS Pro 1.22.1.0022 over UGREENlink. Its identity and all 33 listed probes succeeded. The cross-model and cross-firmware gate requires at least one additional authorized model and firmware combination.
+The current [live report](nas-compatibility-latest.json) was produced at commit `74a17c5` and covers one DXP4800 running UGOS Pro 1.22.1.0022 over UGREENlink. Its identity and all 33 listed probes succeeded under the old "any object counts" check. The runner now requires storage capacity, file-list fields, container id/name/status, CPU and memory ranges, and a network interface with an address. An empty object is `unknown`. Token role is recorded as `unknown` because the identity API does not return it. The cross-model and cross-firmware gate still requires at least one additional authorized model and firmware combination. This is not a statement of compatibility with every UGREEN NAS.
 
 ## MCP gateway compatibility
 
-The [MCP gateway tests](https://github.com/Inupedia/ugreen-nas-mcp/blob/877ce43/test/catalog-behavior.test.js) exercise all 88 tool names over the real MCP HTTP transport against a backend fixture. They cover request schemas, authorization, approval, one execution per approved request, response projection, and rejection paths. Its official `unc 0.1.61` verifier checked all 88 command mappings on macOS arm64 with an isolated config. This repository separately checks that all 88 SDK method mappings resolve to callable methods. The test suite provides the gateway baseline for a future SDK backend.
+The [MCP gateway tests](https://github.com/Inupedia/ugreen-nas-mcp/blob/877ce43/test/catalog-behavior.test.js) are the only copy of the 88 behavior cases. `node scripts/mcp-behavior.mjs` runs that file. It drives the real MCP HTTP transport and injects one `run()` backend, so the same assertions cover schema, authorization, approval, and a single execution. Point `UGREEN_MCP_DIR` at the MCP checkout. A live official-unc backend and a live SDK backend should be two implementations of that `run()` function in the MCP repo, not a second suite here. This repository still checks that all 88 SDK method mappings resolve to functions. That check does not execute them against a NAS.

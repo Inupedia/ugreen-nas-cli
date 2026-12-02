@@ -4,6 +4,10 @@
  * Adapted from BuvkB/dsh-ugreen-nas (MIT). See packages/sdk/NOTICE-dsh-ugreen-nas.txt.
  */
 
+import { randomBytes } from 'node:crypto'
+import { lookup as dnsLookupCb } from 'node:dns'
+import type { LookupOptions } from 'node:dns'
+import { EventEmitter } from 'node:events'
 import http from 'node:http'
 import https from 'node:https'
 import type { Agent as HttpAgent } from 'node:http'
@@ -13,10 +17,13 @@ import WebSocket from 'ws'
 import type { ProtoCatalog } from '../catalog/types.js'
 import { OpenCLIError } from '../errors.js'
 import { createAgents, type TlsMode, type TlsOptions } from '../tls/agent.js'
+import { redactSecrets } from '../util/redact.js'
 import { SDK_USER_AGENT } from '../version.js'
-import { decodeMessage, encodeMessage, methodSchema } from './protobuf.js'
+import type { RelayRefreshEvent, RequestCompleteEvent, RequestRetryEvent, RequestStartEvent, TransportErrorEvent } from './diagnostics.js'
+import { decodeMessage, encodeMessage, methodSchema, type DecodeBytes } from './protobuf.js'
 import { detectUgreenlinkId, normalizeEndpoint, resolveEndpoint } from './endpoint.js'
 import { DEFAULT_MAX_RESPONSE_BYTES, readHttpResponse } from './http-body.js'
+import { adaptConcurrency, isRetryableTransportCode, retryBackoffMs, retryBudget } from './retry.js'
 const STREAM_FRAME = { DATA: 0x01, HALF_CLOSE: 0x02, CANCEL: 0x03, STATUS: 0x13 } as const
 
 type Waiter = {
@@ -93,6 +100,11 @@ export type OpenCLIClientOptions = {
   allowInsecureHttp?: boolean
   /** In-flight request cap for this NAS. Default 4. */
   maxConcurrent?: number
+  /**
+   * Lower the in-flight cap after consecutive transport errors on a UGREENlink relay.
+   * Default true. Direct connections keep the configured cap.
+   */
+  adaptiveConcurrency?: boolean
   /** Largest accepted HTTP response body. Default 32 MiB. */
   maxResponseBytes?: number
 }
@@ -113,6 +125,8 @@ export type CallOptions = {
   /** Required before any retry. Deletes, moves, and uploads must leave this unset. */
   idempotent?: boolean
   retry?: number
+  /** `buffer` returns protobuf bytes as Buffer. The default `base64` string is the public RPC shape. */
+  bytes?: DecodeBytes
 }
 
 export type CallResult = {
@@ -127,7 +141,37 @@ type HttpResponse = {
   body: Buffer
 }
 
-export class OpenCLIClient {
+type RequestTimings = { dnsMs?: number; tlsMs?: number; address?: string; bytesOut?: number }
+
+function roundMs(value: number): number {
+  return Math.round(value * 100) / 100
+}
+
+export function endpointHost(endpoint: string): string {
+  try {
+    return new URL(endpoint).host
+  } catch {
+    return endpoint
+  }
+}
+
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve()
+  if (signal?.aborted) return Promise.reject(new OpenCLIError('The request was aborted', { code: 'aborted' }))
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(new OpenCLIError('The request was aborted', { code: 'aborted' }))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+export class OpenCLIClient extends EventEmitter {
   rawEndpoint: string
   endpoint: string
   token: string
@@ -141,10 +185,15 @@ export class OpenCLIClient {
   userAgent: string
   allowInsecureHttp: boolean
   maxConcurrent: number
+  adaptiveConcurrency: boolean
   maxResponseBytes: number
   readonly relay: boolean
   closed = false
   private inflight = 0
+  private concurrencyLimit: number
+  private consecutiveErrors = 0
+  private consecutiveSuccesses = 0
+  private cooldownUntil = 0
   private readonly waiters: Waiter[] = []
   private readonly liveSignals = new Set<AbortController>()
   private readonly sockets = new Set<WebSocket>()
@@ -153,6 +202,7 @@ export class OpenCLIClient {
   private resolved = false
 
   constructor(options: OpenCLIClientOptions) {
+    super()
     this.rawEndpoint = normalizeEndpoint(options.endpoint)
     this.endpoint = this.rawEndpoint
     this.token = String(options.token || '').trim()
@@ -160,6 +210,8 @@ export class OpenCLIClient {
     this.userAgent = options.userAgent || SDK_USER_AGENT
     this.allowInsecureHttp = options.allowInsecureHttp === true
     this.maxConcurrent = Math.max(1, Number(options.maxConcurrent) || 4)
+    this.adaptiveConcurrency = options.adaptiveConcurrency !== false
+    this.concurrencyLimit = this.maxConcurrent
     this.maxResponseBytes = Number(options.maxResponseBytes) > 0 ? Number(options.maxResponseBytes) : DEFAULT_MAX_RESPONSE_BYTES
     this.relay = detectUgreenlinkId(this.rawEndpoint) !== null
     this.fetchImpl = options.fetchImpl
@@ -192,9 +244,15 @@ export class OpenCLIClient {
         userAgent: this.userAgent,
       })
         .then((resolved) => {
+          const nextHost = endpointHost(resolved)
           if (generation === this.relayGeneration) {
+            const previousHost = endpointHost(this.endpoint)
             this.endpoint = resolved
             this.resolved = true
+            if (generation > 0 && previousHost !== nextHost) {
+              const event: RelayRefreshEvent = { previousHost, nextHost, reason: 'resolved' }
+              this.emit('relay:refresh', event)
+            }
           }
           return resolved
         })
@@ -209,9 +267,11 @@ export class OpenCLIClient {
   /** Drop a cached UGREENlink relay so the next call looks it up again. Direct URLs are unchanged. */
   refreshRelay(): void {
     if (!this.relay) return
+    const event: RelayRefreshEvent = { previousHost: endpointHost(this.endpoint), reason: 'transport' }
     this.relayGeneration++
     this.resolved = false
     this.resolvePromise = null
+    this.emit('relay:refresh', event)
   }
 
   status() {
@@ -223,7 +283,32 @@ export class OpenCLIClient {
       tlsMode: this.tlsMode,
       inflight: this.inflight,
       queued: this.waiters.length,
+      maxConcurrent: this.maxConcurrent,
+      effectiveConcurrency: this.currentLimit(),
     }
+  }
+
+  private currentLimit(): number {
+    return this.relay && this.adaptiveConcurrency ? this.concurrencyLimit : this.maxConcurrent
+  }
+
+  private noteOutcome(outcome: 'success' | 'transport'): void {
+    if (!this.relay || !this.adaptiveConcurrency) return
+    const next = adaptConcurrency({
+      limit: this.concurrencyLimit,
+      configured: this.maxConcurrent,
+      consecutiveErrors: this.consecutiveErrors,
+      consecutiveSuccesses: this.consecutiveSuccesses,
+    }, outcome)
+    this.concurrencyLimit = next.limit
+    this.consecutiveErrors = next.consecutiveErrors
+    this.consecutiveSuccesses = next.consecutiveSuccesses
+    if (next.changed && outcome === 'transport') this.cooldownUntil = Date.now() + retryBackoffMs(0)
+    if (next.limit > this.inflight) this.pump()
+  }
+
+  private waitCooldown(signal?: AbortSignal): Promise<void> {
+    return abortableDelay(this.cooldownUntil - Date.now(), signal)
   }
 
   close(): void {
@@ -243,14 +328,26 @@ export class OpenCLIClient {
     this.httpsAgent.destroy()
   }
 
-  private acquire(signal?: AbortSignal): Promise<void> {
+  private acquire(signal?: AbortSignal): Promise<{ queueMs: number }> {
+    const started = performance.now()
     if (this.closed) return Promise.reject(new OpenCLIError('Client is closed', { code: 'closed' }))
     if (signal?.aborted) {
       return Promise.reject(new OpenCLIError(this.closed ? 'Client is closed' : 'The request was aborted', { code: this.closed ? 'closed' : 'aborted' }))
     }
-    if (this.inflight < this.maxConcurrent) {
+    if (this.cooldownUntil > Date.now()) {
+      return this.waitCooldown(signal).then(() => this.acquire(signal))
+    }
+    return this.takeSlot(signal, started)
+  }
+
+  private takeSlot(signal: AbortSignal | undefined, started: number): Promise<{ queueMs: number }> {
+    if (this.closed) return Promise.reject(new OpenCLIError('Client is closed', { code: 'closed' }))
+    if (signal?.aborted) {
+      return Promise.reject(new OpenCLIError(this.closed ? 'Client is closed' : 'The request was aborted', { code: this.closed ? 'closed' : 'aborted' }))
+    }
+    if (this.inflight < this.currentLimit()) {
       this.inflight += 1
-      return Promise.resolve()
+      return Promise.resolve({ queueMs: performance.now() - started })
     }
     return new Promise((resolve, reject) => {
       const entry: Waiter = {
@@ -264,7 +361,7 @@ export class OpenCLIClient {
             return
           }
           this.inflight += 1
-          resolve()
+          resolve({ queueMs: performance.now() - started })
         },
         onAbort: () => {
           if (entry.settled) return
@@ -282,15 +379,23 @@ export class OpenCLIClient {
 
   private release(): void {
     this.inflight = Math.max(0, this.inflight - 1)
-    const next = this.waiters.shift()
-    next?.wake()
+    this.pump()
+  }
+
+  private pump(): void {
+    while (this.waiters.length > 0 && this.inflight < this.currentLimit()) {
+      const next = this.waiters.shift()
+      const before = this.inflight
+      next?.wake()
+      if (this.inflight === before) continue
+    }
   }
 
   /**
    * Run one NAS operation under the client concurrency limit.
    * The linked signal aborts when the caller aborts or when `close()` runs.
    */
-  async schedule<T>(signal: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  async schedule<T>(signal: AbortSignal | undefined, run: (signal: AbortSignal, meta: { queueMs: number }) => Promise<T>): Promise<T> {
     if (this.closed) throw new OpenCLIError('Client is closed', { code: 'closed' })
     const linked = new AbortController()
     const onAbort = () => linked.abort()
@@ -300,15 +405,18 @@ export class OpenCLIClient {
     let acquired = false
     let generation: number | undefined
     try {
-      await this.acquire(linked.signal)
+      const slot = await this.acquire(linked.signal)
       acquired = true
       if (linked.signal.aborted) {
         throw new OpenCLIError(this.closed ? 'Client is closed' : 'The request was aborted', { code: this.closed ? 'closed' : 'aborted' })
       }
       generation = this.relayGeneration
-      return await run(linked.signal)
+      const value = await run(linked.signal, slot)
+      this.noteOutcome('success')
+      return value
     } catch (error) {
       const code = error instanceof OpenCLIError ? error.code : ''
+      if (isRetryableTransportCode(code)) this.noteOutcome('transport')
       if (generation === this.relayGeneration && relayRefreshPlan(this.relay, false, code) !== 'none') this.refreshRelay()
       throw error
     } finally {
@@ -331,29 +439,89 @@ export class OpenCLIClient {
   async call(options: CallOptions): Promise<CallResult> {
     if (this.closed) throw new OpenCLIError('Client is closed', { code: 'closed' })
     if (options.signal?.aborted) throw new OpenCLIError('The request was aborted', { code: 'aborted' })
-    const budget = options.idempotent === true ? Math.min(3, Math.max(1, Number(options.retry) || 1)) : 1
-    const relayExtra = this.relay && options.idempotent === true ? 1 : 0
+    const attempts = retryBudget(options.idempotent, options.retry, this.relay)
+    const id = randomBytes(4).toString('hex')
     let last: unknown
-    for (let attempt = 0; attempt < budget + relayExtra; attempt++) {
+    let queueMs = 0
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      const started = performance.now()
+      const timings: RequestTimings = {}
       try {
-        return await this.schedule(options.signal, (signal) => this.callOnce({ ...options, signal }))
+        const result = await this.schedule(options.signal, (signal, meta) => {
+          queueMs = meta.queueMs
+          const start: RequestStartEvent = {
+            id,
+            service: options.service,
+            method: options.method,
+            socketId: options.socketId,
+            attempt,
+            queueMs: roundMs(queueMs),
+          }
+          this.emit('request:start', start)
+          return this.callOnce({ ...options, signal }, timings)
+        })
+        this.emit('request:complete', this.completeEvent(options, id, true, undefined, started, queueMs, attempt + 1, timings, result.raw.length))
+        return result
       } catch (error) {
         last = error
-        const code = error instanceof OpenCLIError ? error.code : ''
-        const retryable = options.idempotent === true && (code === 'timeout' || code === 'network')
-        if (!retryable) throw error
+        const code = error instanceof OpenCLIError ? error.code : 'unknown'
+        const message = redactSecrets(error instanceof Error ? error.message : 'request failed')
+        if (isRetryableTransportCode(code)) {
+          const failure: TransportErrorEvent = { id, service: options.service, method: options.method, code, message }
+          this.emit('transport:error', failure)
+        }
+        const retryable = options.idempotent === true && isRetryableTransportCode(code) && attempt + 1 < attempts
+        if (!retryable) {
+          this.emit('request:complete', this.completeEvent(options, id, false, code, started, queueMs, attempt + 1, timings, 0))
+          throw error
+        }
+        const delayMs = retryBackoffMs(attempt)
+        const retry: RequestRetryEvent = { id, service: options.service, method: options.method, attempt: attempt + 1, code, delayMs }
+        this.emit('request:retry', retry)
+        await abortableDelay(delayMs, options.signal)
       }
     }
     throw last
   }
 
-  private async callOnce(options: CallOptions): Promise<CallResult> {
+  private completeEvent(
+    options: CallOptions,
+    id: string,
+    ok: boolean,
+    code: string | undefined,
+    started: number,
+    queueMs: number,
+    attempts: number,
+    timings: RequestTimings,
+    bytesIn: number,
+  ): RequestCompleteEvent {
+    return {
+      id,
+      service: options.service,
+      method: options.method,
+      ok,
+      ...(code ? { code } : {}),
+      durationMs: roundMs(performance.now() - started),
+      queueMs: roundMs(queueMs),
+      attempts,
+      bytesOut: timings.bytesOut ?? 0,
+      bytesIn,
+      ...(timings.dnsMs === undefined ? {} : { dnsMs: roundMs(timings.dnsMs) }),
+      ...(timings.tlsMs === undefined ? {} : { tlsMs: roundMs(timings.tlsMs) }),
+      endpointHost: endpointHost(this.endpoint),
+      ...(timings.address ? { resolvedAddress: timings.address } : {}),
+      effectiveConcurrency: this.currentLimit(),
+    }
+  }
+
+  private async callOnce(options: CallOptions, timings: RequestTimings = {}): Promise<CallResult> {
     if (!this.configured) throw new OpenCLIError('NAS endpoint or access token is not configured', { code: 'not_configured' })
     const endpoint = await this.ensureEndpoint()
     const url = new URL(endpoint)
     this.assertProtectedTransport(url)
     const { inputType, outputType } = methodSchema(options.catalog, options.service, options.method)
     const body = encodeMessage(options.catalog, inputType, options.request || {})
+    timings.bytesOut = body.length
     const fullMethod = `/${options.service}/${options.method}`.replace(/^\/+/, '')
     const target = new URL(
       `${url.pathname.replace(/\/$/, '')}/ugreen/opencli/v1/${encodeURIComponent(options.socketId)}/${fullMethod}`,
@@ -370,12 +538,12 @@ export class OpenCLIClient {
       'Content-Length': String(body.length),
       'User-Agent': this.userAgent,
     }
-    const response = await this.request(target, headers, body, 0, options.signal)
+    const response = await this.request(target, headers, body, 0, options.signal, timings)
     const grpcCode = response.headers['x-grpc-code']
     if (response.statusCode === 200 && (grpcCode === undefined || grpcCode === '0')) {
       try {
         return {
-          value: decodeMessage(options.catalog, outputType, response.body),
+          value: decodeMessage(options.catalog, outputType, response.body, { bytes: options.bytes ?? 'base64' }),
           raw: response.body,
           headers: response.headers,
         }
@@ -435,9 +603,24 @@ export class OpenCLIClient {
     let socket: WebSocket | undefined
     let received = 0
     let generation: number | undefined
+    let completed = false
+    let failureCode: string | undefined
+    const id = randomBytes(4).toString('hex')
+    const started = performance.now()
+    let queueMs = 0
     try {
-      await this.acquire(linked.signal)
+      const slot = await this.acquire(linked.signal)
+      queueMs = slot.queueMs
       acquired = true
+      const start: RequestStartEvent = {
+        id,
+        service: options.service,
+        method: options.method,
+        socketId: options.socketId,
+        attempt: 0,
+        queueMs: roundMs(slot.queueMs),
+      }
+      this.emit('request:start', start)
       if (linked.signal.aborted) {
         throw new OpenCLIError(this.closed ? 'Client is closed' : 'The stream was aborted', { code: this.closed ? 'closed' : 'aborted' })
       }
@@ -569,14 +752,33 @@ export class OpenCLIClient {
           }
         }
         if (item.error) throw item.error
-        if (item.done) return
+        if (item.done) {
+          completed = true
+          return
+        }
         if (item.frame) yield item.frame
       }
     } catch (error) {
-      const code = error instanceof OpenCLIError ? error.code : ''
+      const code = error instanceof OpenCLIError ? error.code : 'unknown'
+      failureCode = code || 'unknown'
+      if (isRetryableTransportCode(code)) {
+        this.noteOutcome('transport')
+        const failure: TransportErrorEvent = {
+          id,
+          service: options.service,
+          method: options.method,
+          code,
+          message: redactSecrets(error instanceof Error ? error.message : 'stream failed'),
+        }
+        this.emit('transport:error', failure)
+      }
       if (generation === this.relayGeneration && relayRefreshPlan(this.relay, false, code) !== 'none') this.refreshRelay()
       throw error
     } finally {
+      if (completed) this.noteOutcome('success')
+      if (acquired) {
+        this.emit('request:complete', this.completeEvent(options, id, completed, completed ? undefined : failureCode, started, queueMs, 1, {}, 0))
+      }
       options.signal?.removeEventListener('abort', onCallerAbort)
       this.liveSignals.delete(linked)
       if (socket) {
@@ -597,6 +799,7 @@ export class OpenCLIClient {
     body: Buffer | undefined,
     redirects = 0,
     signal?: AbortSignal,
+    timings?: RequestTimings,
   ): Promise<HttpResponse> {
     return new Promise((resolve, reject) => {
       const url = target instanceof URL ? target : new URL(target)
@@ -612,6 +815,17 @@ export class OpenCLIClient {
           agent: url.protocol === 'http:' ? this.httpAgent : this.httpsAgent,
           rejectUnauthorized: this.rejectUnauthorized,
           signal,
+          lookup: timings
+            ? (hostname: string, options: LookupOptions, callback: (err: NodeJS.ErrnoException | null, address: string, family: number) => void) => {
+                const started = performance.now()
+                dnsLookupCb(hostname, { ...options, all: false }, (err, address, family) => {
+                  timings.dnsMs = (timings.dnsMs ?? 0) + (performance.now() - started)
+                  const resolved = typeof address === 'string' ? address : ''
+                  if (!err && resolved) timings.address = resolved
+                  callback(err, resolved, typeof family === 'number' ? family : 0)
+                })
+              }
+            : undefined,
         },
         (res) => {
           const statusCode = res.statusCode || 0
@@ -638,7 +852,7 @@ export class OpenCLIClient {
             const nextHeaders = headersForRedirect(url, next, headers, this.allowInsecureHttp)
             const nextBody = statusCode === 303 ? undefined : body
             if (statusCode === 303) nextHeaders['Content-Length'] = '0'
-            resolve(this.request(next, nextHeaders, nextBody, redirects + 1, signal))
+            resolve(this.request(next, nextHeaders, nextBody, redirects + 1, signal, timings))
             return
           }
           readHttpResponse(res, this.maxResponseBytes).then(
@@ -647,6 +861,15 @@ export class OpenCLIClient {
           )
         },
       )
+      if (timings && url.protocol === 'https:') {
+        req.on('socket', (socket) => {
+          if (!socket.connecting) return
+          const started = performance.now()
+          socket.once('secureConnect', () => {
+            timings.tlsMs = (timings.tlsMs ?? 0) + (performance.now() - started)
+          })
+        })
+      }
       req.setTimeout(this.timeoutMs, () => {
         req.destroy(new OpenCLIError(`OpenCLI request timed out (${this.timeoutMs}ms)`, { code: 'timeout' }))
       })
