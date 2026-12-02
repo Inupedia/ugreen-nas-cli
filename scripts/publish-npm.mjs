@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { setTimeout as delay } from 'node:timers/promises'
 import { shouldPublish, tagVersion } from './release-policy.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -40,6 +41,20 @@ function run(command, args, cwd) {
   return result
 }
 
+async function verifyPublicSdk(spec) {
+  // SDK visibility must be confirmed before publishing a CLI that needs this exact version.
+  const anonymousEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !/^actions_id_token_/i.test(key)))
+  for (let attempt = 0; attempt < 11; attempt++) {
+    const check = spawnSync('npm', ['pack', spec, '--dry-run', '--prefer-online', ...npmConfig], {
+      cwd: scratch, env: anonymousEnv, encoding: 'utf8',
+    })
+    if (check.error) throw check.error
+    if (check.status === 0) return
+    if (attempt < 10) await delay(30_000)
+  }
+  throw new Error(`${spec} is still unavailable to anonymous npm clients. Rerun after the SDK is visible.`)
+}
+
 try {
   for (const { name, version } of [sdk, cli]) {
     const spec = `${name}@${version}`
@@ -52,6 +67,7 @@ try {
       const published = run('npm', ['view', spec, 'version', '--prefer-online', ...npmConfig], scratch)
       if (published.status === 0 && published.stdout.trim() === version) {
         console.log(`${spec} is already public`)
+        if (name === sdk.name) await verifyPublicSdk(spec)
         continue
       }
     }
@@ -60,6 +76,7 @@ try {
     const publish = run('npm', args, scratch)
     if (publish.status !== 0) throw new Error(`Could not publish ${spec}\n${publish.stderr}`)
     console.log(publish.stdout.trim())
+    if (!dryRun && name === sdk.name) await verifyPublicSdk(spec)
   }
 } finally {
   rmSync(scratch, { recursive: true, force: true })
