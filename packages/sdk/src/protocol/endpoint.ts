@@ -96,7 +96,7 @@ export function normalizeEndpoint(input: string): string {
     throw badEndpoint()
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') throw badEndpoint()
-  if (!url.hostname) throw badEndpoint()
+  if (!url.hostname || url.username || url.password) throw badEndpoint()
   if (isIpHost(url.hostname) && !url.port && !hadExplicitPort && (!hadScheme || url.protocol === 'https:')) {
     url.port = '9443'
   }

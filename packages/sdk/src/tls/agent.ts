@@ -1,3 +1,4 @@
+import { isIP } from 'node:net'
 /**
  * TLS policy for OpenCLI connections.
  *
@@ -107,7 +108,7 @@ function createTofuAgent(pinPath: string): HttpsAgent {
     const socket = tls.connect({
       ...opts,
       rejectUnauthorized: false,
-      servername: host || undefined,
+      servername: isIP(host) ? undefined : host || undefined,
     })
     socket.once('secureConnect', () => {
       try {

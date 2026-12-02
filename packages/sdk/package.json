@@ -1,6 +1,6 @@
 {
   "name": "@inupedia/ugreen-nas-sdk",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Independent TypeScript SDK for UGREEN NAS OpenCLI (no official unc runtime)",
   "license": "MIT",
   "type": "module",

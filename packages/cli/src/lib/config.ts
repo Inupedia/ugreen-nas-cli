@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { OpenCLIError, type TlsMode } from '@inupedia/ugreen-nas-sdk'
+import { normalizeEndpoint, OpenCLIError, type TlsMode } from '@inupedia/ugreen-nas-sdk'
 import { credentialAccount, keychainGet } from './credentials.js'
 
 export type DeviceConfig = {
@@ -25,18 +26,28 @@ export function configPath(): string {
 
 export function loadConfig(): CliConfig {
   const path = configPath()
-  if (!existsSync(path)) return { devices: {} }
   try {
-    const raw = JSON.parse(readFileSync(path, 'utf8')) as CliConfig
-    return { devices: raw.devices || {}, defaultDevice: raw.defaultDevice }
-  } catch {
-    return { devices: {} }
+    const raw = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')) as CliConfig
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
+        (raw.devices !== undefined && (!raw.devices || typeof raw.devices !== 'object' || Array.isArray(raw.devices))) ||
+        (raw.defaultDevice !== undefined && typeof raw.defaultDevice !== 'string')) throw new Error()
+    const devices: CliConfig['devices'] = Object.create(null)
+    for (const [id, device] of Object.entries(raw.devices ?? {})) {
+      if (!device || typeof device.endpoint !== 'string' || !device.endpoint.trim() ||
+          (device.token !== undefined && typeof device.token !== 'string') ||
+          (device.credentialEndpoint !== undefined && typeof device.credentialEndpoint !== 'string')) throw new Error()
+      devices[id] = { ...device, id }
+    }
+    return { devices, defaultDevice: raw.defaultDevice }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { devices: Object.create(null) }
+    throw new OpenCLIError('Cannot read device config. Check UGREEN_NAS_CONFIG or restore a valid config file.', { code: 'invalid_config' })
   }
 }
 
 export function saveConfig(config: CliConfig): void {
   const path = configPath()
-  mkdirSync(dirname(path), { recursive: true })
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   const safe: CliConfig = {
     defaultDevice: config.defaultDevice,
     devices: Object.fromEntries(
@@ -53,7 +64,13 @@ export function saveConfig(config: CliConfig): void {
       ]),
     ),
   }
-  writeFileSync(path, JSON.stringify(safe, null, 2) + '\n', { mode: 0o600 })
+  const temp = join(dirname(path), `.ugreen-nas-${randomUUID()}.tmp`)
+  try {
+    writeFileSync(temp, JSON.stringify(safe, null, 2) + '\n', { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+    renameSync(temp, path)
+  } finally {
+    rmSync(temp, { force: true })
+  }
 }
 
 export type ResolvedCredentials = {
@@ -67,8 +84,8 @@ function envEndpoint(): string {
   return process.env.UGREEN_NAS_URL?.trim() || process.env.UGREEN_NAS_UGLINK_ID?.trim() || ''
 }
 
-function sameEndpoint(left: string, right: string): boolean {
-  return left.trim().toLowerCase() === right.trim().toLowerCase()
+export function sameEndpoint(left: string, right: string): boolean {
+  return normalizeEndpoint(left) === normalizeEndpoint(right)
 }
 
 /**
@@ -85,84 +102,41 @@ export function resolveCredentials(deviceId?: string): ResolvedCredentials {
   const envUrl = envEndpoint()
   const envDevice = process.env.UGREEN_NAS_DEVICE?.trim()
   const envTls = (process.env.UGREEN_NAS_TLS_MODE as TlsMode | undefined) || 'strict'
+  if (!deviceId && envToken && envUrl) {
+    return { endpoint: envUrl, token: envToken, tlsMode: envTls, source: 'env' }
+  }
+
   const cfg = loadConfig()
-
-  if (deviceId) {
-    const device = cfg.devices[deviceId]
-    if (!device) {
-      throw new OpenCLIError(
-        `Device "${deviceId}" is not in the config. Refusing to use another device or the environment endpoint.`,
-        { code: 'device_not_found' },
-      )
-    }
-    if (envUrl && !sameEndpoint(envUrl, device.endpoint)) {
-      throw new OpenCLIError(
-        `--device ${deviceId} is bound to ${device.endpoint}, but the environment points at a different NAS. Unset UGREEN_NAS_URL / UGREEN_NAS_UGLINK_ID for this command.`,
-        { code: 'device_mismatch' },
-      )
-    }
-    if (device.credentialEndpoint && !sameEndpoint(device.credentialEndpoint, device.endpoint)) {
-      throw new OpenCLIError(
-        `Device "${deviceId}" endpoint changed after its token was stored. Run auth login again so the token is verified for ${device.endpoint}.`,
-        { code: 'credential_endpoint_mismatch' },
-      )
-    }
-    let token = device.token
-    if (!token) token = keychainGet(credentialAccount(deviceId, device.endpoint))
-    if (!token && !device.credentialEndpoint) token = keychainGet(deviceId)
-    const envBound = Boolean(envUrl) && sameEndpoint(envUrl, device.endpoint)
-    if (!token && envToken && (envBound || envDevice === deviceId)) token = envToken
-    if (!token) {
-      throw new OpenCLIError(
-        `Device "${deviceId}" has no token. Save it to the keychain, the device profile, or set UGREEN_NAS_TOKEN only when it is bound to this device.`,
-        { code: 'device_token_missing' },
-      )
-    }
-    return {
-      endpoint: device.endpoint,
-      token,
-      tlsMode: device.tlsMode || envTls,
-      source: `device:${deviceId}`,
-    }
-  }
-
-  if (envToken && envUrl) {
-    return {
-      endpoint: envUrl,
-      token: envToken,
-      tlsMode: envTls,
-      source: 'env',
-    }
-  }
-
-  const id = cfg.defaultDevice || Object.keys(cfg.devices)[0]
-  if (!id || !cfg.devices[id]) {
+  const id = deviceId || cfg.defaultDevice || Object.keys(cfg.devices)[0]
+  const device = id && cfg.devices[id]
+  if (!device) {
     throw new OpenCLIError(
-      'No credentials. Set UGREEN_NAS_TOKEN + UGREEN_NAS_UGLINK_ID (or UGREEN_NAS_URL), or run: ugreen-nas auth login',
-      { code: 'not_configured' },
+      deviceId ? `Device "${deviceId}" is not in the config.`
+        : 'No credentials. Set UGREEN_NAS_TOKEN + UGREEN_NAS_UGLINK_ID (or UGREEN_NAS_URL), or run: ugreen-nas auth login',
+      { code: deviceId ? 'device_not_found' : 'not_configured' },
     )
   }
-  const device = cfg.devices[id]!
+  const envBound = Boolean(envUrl) && sameEndpoint(envUrl, device.endpoint)
+  if (deviceId && envUrl && !envBound) {
+    throw new OpenCLIError(
+      `--device ${deviceId} is selected, but the environment points at a different NAS. Unset UGREEN_NAS_URL / UGREEN_NAS_UGLINK_ID for this command.`,
+      { code: 'device_mismatch' },
+    )
+  }
   if (device.credentialEndpoint && !sameEndpoint(device.credentialEndpoint, device.endpoint)) {
     throw new OpenCLIError(
       `Device "${id}" endpoint changed after its token was stored. Run auth login again.`,
       { code: 'credential_endpoint_mismatch' },
     )
   }
-  const token =
-    device.token ||
-    keychainGet(credentialAccount(id, device.endpoint)) ||
+  const token = device.token || keychainGet(credentialAccount(id, device.endpoint)) ||
     (!device.credentialEndpoint ? keychainGet(id) : undefined) ||
-    envToken
+    (envBound || (!envUrl && envDevice === id) ? envToken : undefined)
   if (!token) {
-    throw new OpenCLIError(`Device "${id}" has no token. Set UGREEN_NAS_TOKEN or re-login.`, {
+    throw new OpenCLIError(`Device "${id}" has no token. Run auth login or bind UGREEN_NAS_TOKEN to this device.`, {
       code: 'device_token_missing',
     })
   }
-  return {
-    endpoint: device.endpoint,
-    token,
-    tlsMode: device.tlsMode || envTls,
-    source: `config:${id}`,
-  }
+  return { endpoint: device.endpoint, token, tlsMode: device.tlsMode || envTls,
+    source: deviceId ? `device:${id}` : `config:${id}` }
 }

@@ -34,10 +34,10 @@ A read-only rerun built the SDK and this repository’s `ugreen-nas` from commit
 
 ## Quick start
 
-Use Node.js 20 or later. The published npm version is **0.2.2**.
+Use Node.js 20 or later.
 
 ```bash
-npm install -g @inupedia/ugreen-nas-cli@0.2.2
+npm install -g @inupedia/ugreen-nas-cli
 
 export UGREEN_NAS_UGLINK_ID='your-ugreenlink-id'
 export UGREEN_NAS_TOKEN='your-access-token'
@@ -62,7 +62,7 @@ See [`.env.example`](.env.example) for local development.
 ## Embed the SDK in Node.js
 
 ```bash
-npm install @inupedia/ugreen-nas-sdk@0.2.2
+npm install @inupedia/ugreen-nas-sdk
 ```
 
 ```ts
@@ -90,3 +90,8 @@ A long-running service can reuse a client per device and call `close()` at shutd
 - **MCP** [UGREEN NAS MCP](https://github.com/Inupedia/ugreen-nas-mcp) uses this SDK in process. Its 88 catalog mappings and gateway fixtures cover the integration contract. Live NAS coverage depends on the device, firmware, and token permissions. [Coverage matrix](docs/reports/coverage-matrix.md) · [Validation report](docs/reports/p1-validation.md)
 
 [MIT License](LICENSE). The OpenCLI codec concepts and Protobuf catalog draw on [BuvkB/dsh-ugreen-nas](https://github.com/BuvkB/dsh-ugreen-nas). [SDK notice](packages/sdk/NOTICE-dsh-ugreen-nas.txt)
+
+
+### Manage saved devices
+
+Use `ugreen-nas auth login --endpoint <address> --id <id> --save-token` to verify and save a profile. Use `auth list` to inspect profiles, `auth use <id>` to select the default, and `auth forget <id>` to remove the local profile and its saved token. An environment endpoint plus token takes priority over the default. If only the token is supplied in the environment, bind it to a profile with `UGREEN_NAS_DEVICE`.

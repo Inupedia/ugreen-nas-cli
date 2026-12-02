@@ -1,4 +1,4 @@
-name: npm token recovery for v0.2.2
+name: Stage npm release with token
 
 on:
   workflow_dispatch:
@@ -8,7 +8,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  stage:
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: npm-publish
     permissions:
@@ -16,9 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/v0.2.2
           persist-credentials: false
-      - run: test "$(git rev-parse HEAD)" = c0ed4d3b6767e54e1b358f649e80c3c39281674c
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -29,42 +28,21 @@ jobs:
       - run: node scripts/check-release.mjs
       - run: node scripts/verify-pack.mjs
       - run: npm install --global npm@11.21.3
-      - name: Publish the tagged tarballs using NPM_TOKEN
+      - name: Stage the tagged SDK and CLI for npm maintainer approval
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          test -n "$NODE_AUTH_TOKEN"
+          if [ -z "$NODE_AUTH_TOKEN" ]; then echo "::error::NPM_TOKEN is unavailable"; exit 1; fi
           pack_dir="$(mktemp -d)"
           trap 'rm -rf "$pack_dir"' EXIT
-          staged=0
+          version="${GITHUB_REF_NAME#v}"
           for kind in sdk cli; do
             package="@inupedia/ugreen-nas-$kind"
-            spec="$package@0.2.2"
-            version="$(env -u NODE_AUTH_TOKEN npm view "$spec" version --prefer-online 2>/dev/null || true)"
-            if [ "$version" = '0.2.2' ]; then
-              echo "$spec is already public"
+            if [ "$(env -u NODE_AUTH_TOKEN npm view "$package@$version" version --prefer-online 2>/dev/null || true)" = "$version" ]; then
+              echo "$package@$version is already public"
               continue
             fi
             pnpm --filter "$package" pack --pack-destination "$pack_dir"
-            tarball="$pack_dir/inupedia-ugreen-nas-$kind-0.2.2.tgz"
-            if ! npm publish "$tarball" --access public --provenance=false >"$pack_dir/publish.log" 2>&1; then
-              tail -n 18 "$pack_dir/publish.log"
-              if ! rg -q 'E_STAGE_REQUIRED' "$pack_dir/publish.log"; then exit 1; fi
-              npm stage publish "$tarball" --access public
-              staged=1
-            else
-              tail -n 4 "$pack_dir/publish.log"
-            fi
+            npm stage publish "$pack_dir/inupedia-ugreen-nas-$kind-$version.tgz" --access public
           done
-          if [ "$staged" -eq 1 ]; then
-            echo 'Staged versions require npm maintainer approval before they can be installed.'
-            exit 1
-          fi
-      - name: Verify anonymous installation of both exact versions
-        timeout-minutes: 3
-        run: |
-          for attempt in 1 2 3 4 5; do
-            if node scripts/verify-pack.mjs --registry; then exit 0; fi
-            if [ "$attempt" -lt 5 ]; then sleep 10; fi
-          done
-          exit 1
+          echo 'Approve any staged SDK and CLI versions in npm, then run node scripts/verify-pack.mjs --registry.'

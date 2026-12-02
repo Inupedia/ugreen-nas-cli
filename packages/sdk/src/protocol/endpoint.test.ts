@@ -10,6 +10,10 @@ describe('endpoint', () => {
     expect(normalizeEndpoint('https://nas.example/desktop/?os=ugospro')).toBe('https://nas.example')
   })
 
+  it('rejects endpoint user info', () => {
+    expect(() => normalizeEndpoint('https://user:password@nas.example')).toThrow(/Invalid NAS endpoint/)
+  })
+
   it('detects ug.link short ids', () => {
     expect(detectUgreenlinkId('https://ug.link/myNas01')).toEqual({ alias: 'myNas01', kind: 'short' })
   })

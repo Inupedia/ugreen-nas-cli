@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.3
+
+- CLI device profiles can be listed, selected, and removed. Rotated credentials are scoped to the selected endpoint, and config files are atomically replaced with private permissions.
+- Environment tokens require an endpoint or profile binding. SDK endpoint URLs reject embedded user credentials.
+- npm ships the current CLI compatibility surface and SDK cancellation support used by MCP.
+
+
 ## Unreleased
 
 ### SDK

@@ -1,10 +1,14 @@
 import { spawnSync } from 'node:child_process'
+import { normalizeEndpoint } from '@inupedia/ugreen-nas-sdk'
 
 const SERVICE = 'ugreen-nas'
 
 /** Bind a stored secret to one device id and one endpoint, so a reused id cannot keep an old token. */
 export function credentialAccount(deviceId: string, endpoint: string): string {
-  return `${deviceId} ${endpoint.trim().toLowerCase()}`
+  const raw = endpoint.trim()
+  const url = new URL(normalizeEndpoint(raw))
+  // Preserve existing accounts for endpoints without case-sensitive path or query data.
+  return `${deviceId} ${url.pathname === '/' && !url.search && !url.hash ? raw.toLowerCase() : normalizeEndpoint(raw)}`
 }
 
 export function credentialStoreWarning(): string {

@@ -28,7 +28,11 @@ ugreen-nas storage volumes --json
 
 走局域网时，改用 `UGREEN_NAS_URL` 指定 NAS 的 HTTPS 地址和端口。遇到连接问题可运行 `ugreen-nas doctor --json`。本地开发可参考 [`.env.example`](.env.example)。
 
-### 在 Node.js 中使用 SDK
+#### 管理本机设备配置
+
+`auth login --endpoint <地址> --id <设备> --save-token` 校验并保存令牌。用 `auth list` 查看配置，`auth use <设备>` 设置默认项，`auth forget <设备>` 移除本机配置及其保存的令牌。完整的环境地址和令牌优先于默认配置。若只提供环境令牌，用 `UGREEN_NAS_DEVICE` 指定对应配置。
+
+## 在 Node.js 中使用 SDK
 
 ```bash
 npm install @inupedia/ugreen-nas-sdk
@@ -102,7 +106,7 @@ UGREEN_BENCH_COUNT=20 UGREEN_BENCH_ROUNDS=1 UGREEN_BENCH_OP_COUNT=3 \
 | 返回值和异常 | TypeScript 请求与响应类型、结构化 `OpenCLIError`、流式结果 | 命令行输出、JSON 与退出状态，调用方负责处理 |
 | 连接和请求控制 | 客户端复用连接，可设置超时、并发上限和取消请求。适用的只读请求可重试，UGREENlink 可刷新中继 | 每次命令独立执行，服务集成时可在外层调度子进程 |
 | 诊断 | 可订阅请求耗时、队列、DNS、TLS、重试和中继事件 | 可在终端运行 `unc doctor` 并收集命令输出 |
-| 命令兼容与部署 | npm 当前发布版为 `0.2.2`。仓库源码接受部分官方参数和命令形式，例如 `--format=json`、`ctl os identity` | 继续使用已有的官方命令、参数和安装流程 |
+| 命令兼容与部署 | CLI 接受部分官方参数和命令形式，例如 `--format=json`、`ctl os identity` | 继续使用已有的官方命令、参数和安装流程 |
 
 ## 设备、权限与安全
 
