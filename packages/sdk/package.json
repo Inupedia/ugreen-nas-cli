@@ -21,6 +21,7 @@
   },
   "files": [
     "dist",
+    "!dist/**/*.test.*",
     "data/catalog.json",
     "NOTICE-dsh-ugreen-nas.txt",
     "LICENSE",
@@ -38,7 +39,8 @@
     "ws": "^8.18.3"
   },
   "devDependencies": {
-    "@types/ws": "^8.18.1"
+    "@types/ws": "^8.18.1",
+    "selfsigned": "^5.5.0"
   },
   "publishConfig": {
     "access": "public"

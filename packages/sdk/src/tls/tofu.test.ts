@@ -1,20 +1,14 @@
-import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs'
+import { writeFileSync, mkdtempSync } from 'node:fs'
 import https from 'node:https'
 import { tmpdir } from 'node:os'
-import { join, dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { join } from 'node:path'
+import { generate } from 'selfsigned'
+import { beforeAll, describe, expect, it } from 'vitest'
 import { WebSocket, WebSocketServer } from 'ws'
 import { OpenCLIError } from '../errors.js'
 import { createAgents, loadPinStore } from './agent.js'
 
-const fixtures = join(dirname(fileURLToPath(import.meta.url)), 'fixtures')
-const certA = readFileSync(join(fixtures, 'a.crt'))
-const keyA = readFileSync(join(fixtures, 'a-key.txt'))
-const certB = readFileSync(join(fixtures, 'b.crt'))
-const keyB = readFileSync(join(fixtures, 'b-key.txt'))
-
-function listen(cert: Buffer, key: Buffer) {
+function listen({ cert, private: key }: { cert: string; private: string }) {
   const hits: string[] = []
   const server = https.createServer({ cert, key }, (req, res) => {
     hits.push(String(req.headers.authorization || ''))
@@ -72,11 +66,19 @@ function connectWebSocket(agent: https.Agent, port: number) {
 }
 
 describe('TOFU handshake', () => {
+  let firstIdentity: Awaited<ReturnType<typeof generate>>
+  let secondIdentity: Awaited<ReturnType<typeof generate>>
+
+  beforeAll(async () => {
+    const subject = [{ name: 'commonName', value: 'ugreen-nas-test' }]
+    ;[firstIdentity, secondIdentity] = await Promise.all([generate(subject), generate(subject)])
+  })
+
   it('pins the first certificate, accepts it again, and rejects a replacement before the token is sent', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ugreen-pin-'))
     const pinPath = join(dir, 'pins.json')
     const agents = createAgents({ mode: 'tofu', pinStorePath: pinPath })
-    const first = await listen(certA, keyA)
+    const first = await listen(firstIdentity)
     try {
       expect(await request(agents.httpsAgent, first.port)).toBe(200)
       expect(first.hits).toEqual(['Bearer ugpoa_v1.test.secret'])
@@ -87,7 +89,7 @@ describe('TOFU handshake', () => {
       await close(first.server)
     }
 
-    const second = await listen(certB, keyB)
+    const second = await listen(secondIdentity)
     try {
       await expect(request(agents.httpsAgent, second.port)).rejects.toBeInstanceOf(OpenCLIError)
       await expect(connectWebSocket(agents.httpsAgent, second.port)).rejects.toBeTruthy()
@@ -104,7 +106,7 @@ describe('TOFU handshake', () => {
     const pinPath = join(dir, 'pins.json')
     writeFileSync(pinPath, '{')
     const agents = createAgents({ mode: 'tofu', pinStorePath: pinPath })
-    const server = await listen(certA, keyA)
+    const server = await listen(firstIdentity)
     try {
       await expect(request(agents.httpsAgent, server.port)).rejects.toMatchObject({ code: 'tls_pin_corrupt' })
       expect(server.hits).toEqual([])
